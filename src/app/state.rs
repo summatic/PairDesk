@@ -2,9 +2,9 @@
 
 use crate::core::apply::Outcome;
 
-/// 프리셋 메뉴 줄 하나.
+/// 탭 메뉴 줄 하나.
 #[derive(Clone, Debug, PartialEq)]
-pub struct PresetLine {
+pub struct TabLine {
     pub name: String,
     /// 표시용 단축키(예: ⌃⌥1).
     pub hotkey: String,
@@ -15,8 +15,8 @@ pub struct PresetLine {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MenuState {
     pub trusted: bool,
-    pub presets: Vec<PresetLine>,
-    /// ✓를 붙일 마지막으로 적용한 프리셋.
+    pub tabs: Vec<TabLine>,
+    /// ✓를 붙일 마지막으로 적용한 탭.
     pub last_applied: Option<usize>,
     /// 직전 전환의 경고 문구(앱 이름 포함).
     pub warnings: Vec<String>,
@@ -32,7 +32,7 @@ impl MenuState {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum MenuItemSpec {
-    Preset { index: usize, label: String, accel: String, checked: bool },
+    Tab { index: usize, label: String, accel: String, checked: bool },
     Reapply { enabled: bool },
     Warning(String),
     OpenPermission,
@@ -42,17 +42,17 @@ pub enum MenuItemSpec {
 }
 
 pub const PERMISSION_LABEL: &str = "⚠ 손쉬운 사용 권한 필요…";
-pub const REAPPLY_LABEL: &str = "마지막 화면 다시 맞추기";
+pub const REAPPLY_LABEL: &str = "마지막 탭 다시 맞추기";
 pub const OPEN_CONFIG_LABEL: &str = "설정 파일 열기";
 pub const QUIT_LABEL: &str = "종료";
 
 /// 목업(설계 4절) 순서의 메뉴 내용.
 pub fn menu_model(s: &MenuState) -> Vec<MenuItemSpec> {
     let mut items: Vec<MenuItemSpec> = s
-        .presets
+        .tabs
         .iter()
         .enumerate()
-        .map(|(i, p)| MenuItemSpec::Preset {
+        .map(|(i, p)| MenuItemSpec::Tab {
             index: i,
             label: format!("{}  {}", i + 1, p.name),
             accel: p.hotkey.clone(),
@@ -67,7 +67,7 @@ pub fn menu_model(s: &MenuState) -> Vec<MenuItemSpec> {
     }
     items.extend(s.warnings.iter().map(|w| MenuItemSpec::Warning(format!("⚠ {w}"))));
     items.extend(
-        s.presets
+        s.tabs
             .iter()
             .filter(|p| !p.hotkey_ok)
             .map(|p| MenuItemSpec::Warning(format!("⚠ 단축키 {} 사용 불가 — 다른 앱이 사용 중", p.hotkey))),
@@ -83,7 +83,7 @@ pub fn on_outcome(s: &mut MenuState, o: &Outcome, app_name: &dyn Fn(&str) -> Str
     if o.cancelled {
         return;
     }
-    s.last_applied = Some(o.preset_index);
+    s.last_applied = Some(o.tab_index);
     s.warnings = o.warnings.iter().map(|w| format!("{}: {}", app_name(w.app()), w.message())).collect();
 }
 
@@ -96,10 +96,10 @@ mod tests {
     fn base() -> MenuState {
         MenuState {
             trusted: true,
-            presets: vec![
-                PresetLine { name: "Slack – 피클".into(), hotkey: "⌃⌥1".into(), hotkey_ok: true },
-                PresetLine { name: "뮤즈 – 피클".into(), hotkey: "⌃⌥2".into(), hotkey_ok: true },
-                PresetLine { name: "뮤즈 – 크롬".into(), hotkey: "⌃⌥3".into(), hotkey_ok: true },
+            tabs: vec![
+                TabLine { name: "Slack – 피클".into(), hotkey: "⌃⌥1".into(), hotkey_ok: true },
+                TabLine { name: "뮤즈 – 피클".into(), hotkey: "⌃⌥2".into(), hotkey_ok: true },
+                TabLine { name: "뮤즈 – 크롬".into(), hotkey: "⌃⌥3".into(), hotkey_ok: true },
             ],
             last_applied: None,
             warnings: vec![],
@@ -114,23 +114,23 @@ mod tests {
         }
     }
 
-    fn outcome(preset_index: usize, warnings: Vec<Warning>) -> Outcome {
-        Outcome { preset_index, cancelled: false, warnings, log: vec![] }
+    fn outcome(tab_index: usize, warnings: Vec<Warning>) -> Outcome {
+        Outcome { tab_index, cancelled: false, warnings, log: vec![] }
     }
 
     fn warning_lines(items: &[MenuItemSpec]) -> Vec<String> {
         items.iter().filter_map(|i| if let MenuItemSpec::Warning(t) = i { Some(t.clone()) } else { None }).collect()
     }
 
-    #[test] // 목업: 프리셋 세 줄, 다시 맞추기, 설정 열기, 종료
+    #[test] // 목업: 탭 세 줄, 다시 맞추기, 설정 열기, 종료
     fn default_menu_layout() {
         let items = menu_model(&base());
         assert_eq!(
             items,
             [
-                MenuItemSpec::Preset { index: 0, label: "1  Slack – 피클".into(), accel: "⌃⌥1".into(), checked: false },
-                MenuItemSpec::Preset { index: 1, label: "2  뮤즈 – 피클".into(), accel: "⌃⌥2".into(), checked: false },
-                MenuItemSpec::Preset { index: 2, label: "3  뮤즈 – 크롬".into(), accel: "⌃⌥3".into(), checked: false },
+                MenuItemSpec::Tab { index: 0, label: "1  Slack – 피클".into(), accel: "⌃⌥1".into(), checked: false },
+                MenuItemSpec::Tab { index: 1, label: "2  뮤즈 – 피클".into(), accel: "⌃⌥2".into(), checked: false },
+                MenuItemSpec::Tab { index: 2, label: "3  뮤즈 – 크롬".into(), accel: "⌃⌥3".into(), checked: false },
                 MenuItemSpec::Separator,
                 MenuItemSpec::Reapply { enabled: false },
                 MenuItemSpec::Separator,
@@ -163,8 +163,8 @@ mod tests {
         let mut s = base();
         on_outcome(&mut s, &outcome(1, vec![Warning::NoWindow("com.pickle.desktop".into())]), &name);
         let items = menu_model(&s);
-        assert!(matches!(items[1], MenuItemSpec::Preset { checked: true, .. }));
-        assert!(matches!(items[0], MenuItemSpec::Preset { checked: false, .. }));
+        assert!(matches!(items[1], MenuItemSpec::Tab { checked: true, .. }));
+        assert!(matches!(items[0], MenuItemSpec::Tab { checked: false, .. }));
         assert_eq!(warning_lines(&items), ["⚠ 피클: 창을 찾지 못함 — 다른 데스크탑에 있을 수 있음"]);
         assert!(s.alert());
     }
@@ -175,7 +175,7 @@ mod tests {
         on_outcome(&mut s, &outcome(1, vec![Warning::Overflow("com.pickle.desktop".into())]), &name);
         on_outcome(&mut s, &outcome(0, vec![]), &name);
         assert!(warning_lines(&menu_model(&s)).is_empty());
-        assert!(matches!(menu_model(&s)[0], MenuItemSpec::Preset { checked: true, .. }));
+        assert!(matches!(menu_model(&s)[0], MenuItemSpec::Tab { checked: true, .. }));
     }
 
     #[test] // R6: 취소된 전환은 아무것도 바꾸지 않는다
@@ -190,12 +190,12 @@ mod tests {
     }
 
     #[test] // L2-1
-    fn failed_hotkey_line_and_preset_still_clickable() {
+    fn failed_hotkey_line_and_tab_still_clickable() {
         let mut s = base();
-        s.presets[1].hotkey_ok = false;
+        s.tabs[1].hotkey_ok = false;
         let items = menu_model(&s);
         assert_eq!(warning_lines(&items), ["⚠ 단축키 ⌃⌥2 사용 불가 — 다른 앱이 사용 중"]);
-        assert!(matches!(&items[1], MenuItemSpec::Preset { index: 1, .. }));
+        assert!(matches!(&items[1], MenuItemSpec::Tab { index: 1, .. }));
     }
 
     #[test] // L2-2
@@ -206,7 +206,7 @@ mod tests {
     #[test] // R5: 설정 오류 줄
     fn config_errors_shown() {
         let mut s = base();
-        s.config_errors = vec!["「뮤즈 – 피클」: split은 0.2~0.8".into()];
-        assert_eq!(warning_lines(&menu_model(&s)), ["⚠ 설정: 「뮤즈 – 피클」: split은 0.2~0.8"]);
+        s.config_errors = vec!["「뮤즈 – 피클」: focus는 이 탭의 앱이어야 함".into()];
+        assert_eq!(warning_lines(&menu_model(&s)), ["⚠ 설정: 「뮤즈 – 피클」: focus는 이 탭의 앱이어야 함"]);
     }
 }

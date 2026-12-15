@@ -9,9 +9,3 @@ pub struct Rect {
     pub h: f64,
 }
 
-/// 두 칸 가운데 어느 쪽인지.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Side {
-    Left,
-    Right,
-}

@@ -1,12 +1,13 @@
-//! 화면 전환 절차 (설계 6.1, 6.3, R2~R4, R8). 플랫폼 호출은 `WindowBackend`로, 시간은 `Clock`으로 주입한다.
+//! 화면 전환 절차 (4판 설계 4.5, 3판 6.1·6.3, R2~R4, R8). 플랫폼 호출은 `WindowBackend`로, 시간은 `Clock`으로 주입한다.
 
-use super::geom::{Rect, Side};
-use super::layout::{Fit, TOLERANCE, fit_min_widths, overflows, within_tolerance};
+use super::geom::Rect;
+use super::layout::{TOLERANCE, within_tolerance};
 pub use super::requests::CancelToken;
+use super::tree::{self, MinSize, Node, Slot};
 use std::collections::HashMap;
 use std::time::Duration;
 
-/// 창이 준비되기를(실행·다시 열기·전체 화면 해제) 확인하는 간격과 두 앱 합친 최대 대기 시간 (R3·R4).
+/// 창이 준비되기를(실행·다시 열기·전체 화면 해제) 확인하는 간격과 모든 앱 합친 최대 대기 시간 (R3·R4).
 pub const POLL: Duration = Duration::from_millis(250);
 pub const WAIT_MAX: Duration = Duration::from_secs(10);
 
@@ -40,6 +41,7 @@ pub trait WindowBackend {
     fn frame(&self, w: &Self::W) -> Result<Rect, BackendError>;
     /// 영역을 바꾸고 실제로 적용된 영역을 돌려준다.
     fn set_frame(&self, w: &Self::W, r: Rect) -> Result<Rect, BackendError>;
+    /// 활성화 없이 이 창을 다른 앱 창들보다 위로 올린다(4판 4.5, 실험 Q-T1 결과에 따라 구현이 달라진다).
     fn raise(&self, w: &Self::W) -> Result<(), BackendError>;
     fn focus(&self, app: &str, w: &Self::W) -> Result<(), BackendError>;
 }
@@ -75,7 +77,10 @@ pub enum Warning {
     NoWindow(String),
     FullScreen(String),
     NotResponding(String),
+    /// 최소 너비 때문에 칸을 넘음.
     Overflow(String),
+    /// 최소 높이 때문에 칸을 넘음.
+    OverflowHeight(String),
 }
 
 impl Warning {
@@ -86,11 +91,12 @@ impl Warning {
             | Self::NoWindow(a)
             | Self::FullScreen(a)
             | Self::NotResponding(a)
-            | Self::Overflow(a) => a,
+            | Self::Overflow(a)
+            | Self::OverflowHeight(a) => a,
         }
     }
 
-    /// 메뉴에 보이는 문구 (설계 4절, 6.1, R3, R4).
+    /// 메뉴에 보이는 문구 (3판 4절·6.1, 4판 3.4).
     pub fn message(&self) -> &'static str {
         match self {
             Self::NotInstalled(_) => "설치되지 않음",
@@ -99,6 +105,7 @@ impl Warning {
             Self::FullScreen(_) => "전체 화면을 풀지 못함",
             Self::NotResponding(_) => "응답 없음",
             Self::Overflow(_) => "칸보다 넓음(최소 너비) — 짝 창을 줄여 맞춤",
+            Self::OverflowHeight(_) => "칸보다 높음(최소 높이) — 겹쳐 맞춤",
         }
     }
 
@@ -111,24 +118,52 @@ impl Warning {
             Self::FullScreen(_) => "full_screen",
             Self::NotResponding(_) => "not_responding",
             Self::Overflow(_) => "overflow",
+            Self::OverflowHeight(_) => "overflow_height",
         }
     }
 }
 
-/// 작업 스레드에 넘기는 전환 요청. `left`·`right`는 backend가 알아보는 앱 식별자(macOS는 번들 ID).
+/// 트리를 놓을 화면.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Screen {
+    Builtin,
+    External,
+}
+
+impl Screen {
+    /// 로그용 이름 (4판 4.5 로그).
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Builtin => "builtin",
+            Self::External => "external",
+        }
+    }
+}
+
+/// 화면 하나와 거기 놓을 트리. 트리의 앱은 backend가 알아보는 식별자(macOS는 번들 ID).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScreenJob {
+    pub screen: Screen,
+    /// 그 화면의 사용 영역(AX 좌표).
+    pub area: Rect,
+    pub root: Node,
+}
+
+/// 작업 스레드에 넘기는 전환 요청.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Job {
-    pub preset_index: usize,
-    pub left: String,
-    pub right: String,
-    pub split: f64,
-    pub focus: Side,
-    pub area: Rect,
+    pub tab_index: usize,
+    pub screens: Vec<ScreenJob>,
+    pub padding: f64,
+    /// 앞으로 가져오기 순서(`tree::raise_order`). 마지막이 포커스.
+    pub raise_order: Vec<String>,
+    pub focus: String,
 }
 
 /// 앱 하나의 처리 기록 (R1). 창 제목은 담지 않는다.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LogEntry {
+    pub screen: Screen,
     pub app: String,
     pub target: Rect,
     pub actual: Option<Rect>,
@@ -137,7 +172,7 @@ pub struct LogEntry {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Outcome {
-    pub preset_index: usize,
+    pub tab_index: usize,
     pub cancelled: bool,
     pub warnings: Vec<Warning>,
     pub log: Vec<LogEntry>,
@@ -149,23 +184,67 @@ struct Placed<W> {
     actual: Rect,
 }
 
-/// 한 번의 전환 동안의 앱 두 개(0 = 왼쪽, 1 = 오른쪽) 상태.
-struct Pair<W> {
-    placed: [Option<Placed<W>>; 2],
-    skipped: [Option<Warning>; 2],
+/// 칸 하나: 어느 화면(그 화면 사용 영역)의 어느 칸인지.
+struct Item {
+    screen: Screen,
+    area: Rect,
+    slot: Slot,
 }
 
-impl<W> Pair<W> {
+/// 한 번의 전환 동안의 앱들(트리 순서) 상태.
+struct Run<W> {
+    items: Vec<Item>,
+    placed: Vec<Option<Placed<W>>>,
+    skipped: Vec<Option<Warning>>,
+}
+
+impl<W> Run<W> {
     fn fail(&mut self, i: usize, w: Warning) {
         self.placed[i] = None;
         self.skipped[i] = Some(w);
     }
+
+    fn outcome(&self, job: &Job, cancelled: bool) -> Outcome {
+        let overflow = |i: usize| -> Vec<Warning> {
+            let Some(p) = &self.placed[i] else { return vec![] };
+            let s = &self.items[i].slot;
+            let mut out = vec![];
+            if s.overflow_w || p.actual.w > p.target.w + TOLERANCE {
+                out.push(Warning::Overflow(s.app.clone()));
+            }
+            if s.overflow_h || p.actual.h > p.target.h + TOLERANCE {
+                out.push(Warning::OverflowHeight(s.app.clone()));
+            }
+            out
+        };
+        let warnings = if cancelled {
+            vec![]
+        } else {
+            let mut w: Vec<Warning> = self.skipped.iter().flatten().cloned().collect();
+            w.extend((0..self.items.len()).flat_map(overflow));
+            w
+        };
+        let log = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(i, it)| {
+                let code = match &self.skipped[i] {
+                    Some(w) => Some(w.code()),
+                    None => overflow(i).first().map(Warning::code),
+                };
+                let target = self.placed[i].as_ref().map_or(it.slot.rect, |p| p.target);
+                LogEntry { screen: it.screen, app: it.slot.app.clone(), target, actual: self.placed[i].as_ref().map(|p| p.actual), code }
+            })
+            .collect();
+        Outcome { tab_index: job.tab_index, cancelled, warnings, log }
+    }
 }
 
-/// 전환을 실행한다. 앱별로 알아낸 최소 너비를 메모리에 기억한다(파일에 쓰지 않음, 6.3).
+/// 전환을 실행한다. 앱별로 알아낸 최소 크기를 메모리에 기억한다(파일에 쓰지 않음, 4.3).
 #[derive(Default)]
 pub struct Applier {
-    min_widths: HashMap<String, f64>,
+    min_sizes: HashMap<String, MinSize>,
 }
 
 fn to_warning(e: &BackendError, app: &str) -> Warning {
@@ -176,50 +255,66 @@ fn to_warning(e: &BackendError, app: &str) -> Warning {
     }
 }
 
-fn slot(fit: &Fit, i: usize) -> Rect {
-    if i == 0 { fit.left } else { fit.right }
-}
-
 impl Applier {
     pub fn new() -> Self {
         Self::default()
     }
 
-    fn fit(&self, job: &Job) -> Fit {
-        fit_min_widths(job.area, job.split, self.min_widths.get(&job.left).copied(), self.min_widths.get(&job.right).copied())
+    /// 모든 화면 트리를 칸 좌표로(트리 순서, 내장 → 외장).
+    fn items(&self, job: &Job) -> Vec<Item> {
+        let mins = |a: &str| self.min_sizes.get(a).copied().unwrap_or_default();
+        job.screens
+            .iter()
+            .flat_map(|s| {
+                tree::layout(&s.root, s.area, job.padding, &mins).into_iter().map(|slot| Item { screen: s.screen, area: s.area, slot })
+            })
+            .collect()
+    }
+
+    /// 칸보다 큰 실제 크기를 최소 크기로 배운다. 화면 사용 영역보다 큰 값은 최소가 아니다(창이 바뀌었거나 전체 화면) — 배우지 않는다.
+    fn learn<W>(&mut self, run: &Run<W>) -> bool {
+        let mut learned = false;
+        for (it, p) in run.items.iter().zip(&run.placed) {
+            let Some(p) = p else { continue };
+            let m = self.min_sizes.entry(it.slot.app.clone()).or_default();
+            if p.actual.w > p.target.w + TOLERANCE && p.actual.w <= it.area.w && p.actual.w > m.w {
+                m.w = p.actual.w;
+                learned = true;
+            }
+            if p.actual.h > p.target.h + TOLERANCE && p.actual.h <= it.area.h && p.actual.h > m.h {
+                m.h = p.actual.h;
+                learned = true;
+            }
+        }
+        learned
     }
 
     pub fn apply<B: WindowBackend>(&mut self, b: &B, clock: &dyn Clock, cancel: &CancelToken, job: &Job) -> Outcome {
-        let apps = [job.left.as_str(), job.right.as_str()];
-        let mut fit = self.fit(job);
-        let mut pair: Pair<B::W> = Pair { placed: [None, None], skipped: [None, None] };
-        let finish = |pair: &Pair<B::W>, fit: &Fit, cancelled: bool| Outcome {
-            preset_index: job.preset_index,
-            cancelled,
-            warnings: if cancelled { vec![] } else { warnings(&apps, fit, pair) },
-            log: log_entries(&apps, fit, pair),
-        };
+        let items = self.items(job);
+        let n = items.len();
+        let apps: Vec<String> = items.iter().map(|it| it.slot.app.clone()).collect();
+        let mut run: Run<B::W> = Run { items, placed: (0..n).map(|_| None).collect(), skipped: vec![None; n] };
 
         if cancel.is_cancelled() {
-            return finish(&pair, &fit, true);
+            return run.outcome(job, true);
         }
 
         // 1. 꺼진 앱 실행
-        let mut wait: [Wait; 2] = Default::default();
+        let mut wait: Vec<Wait> = vec![Wait::default(); n];
         for (i, app) in apps.iter().enumerate() {
             if !b.is_running(app) {
                 match b.launch(app) {
                     Ok(()) => wait[i].launched = true,
-                    Err(e) => pair.fail(i, to_warning(&e, app)),
+                    Err(e) => run.fail(i, to_warning(&e, app)),
                 }
             }
         }
 
-        // 2·3. 두 앱의 창을 함께 기다리며, 준비된 창은 바로 배치한다(합쳐서 최대 10초, R3·R4).
+        // 2·3. 모든 앱의 창을 함께 기다리며, 준비된 창은 바로 배치한다(합쳐서 최대 10초, R3·R4).
         //      그사이 전체 화면은 풀고, 실행 중인데 창이 없는 앱은 다시 연다(사용자 결정 2026-12-15).
         //      앱 사이와 대기 중에 취소를 확인한다(R8).
         let start = clock.now();
-        let mut done = [pair.skipped[0].is_some(), pair.skipped[1].is_some()];
+        let mut done: Vec<bool> = run.skipped.iter().map(Option::is_some).collect();
         while done.contains(&false) {
             for (i, app) in apps.iter().enumerate() {
                 if done[i] || clock.now().saturating_sub(start) >= WAIT_MAX {
@@ -227,80 +322,73 @@ impl Applier {
                 }
                 match wait[i].poll(b, app) {
                     Poll::Waiting => continue,
-                    Poll::Ready(w) => match place(b, app, w, slot(&fit, i)) {
-                        Ok(p) => pair.placed[i] = Some(p),
-                        Err(w) => pair.fail(i, w),
+                    Poll::Ready(w) => match place(b, app, w, run.items[i].slot.rect) {
+                        Ok(p) => run.placed[i] = Some(p),
+                        Err(w) => run.fail(i, w),
                     },
-                    Poll::Skip(w) => pair.fail(i, w),
+                    Poll::Skip(w) => run.fail(i, w),
                 }
                 done[i] = true;
                 if cancel.is_cancelled() {
-                    return finish(&pair, &fit, true);
+                    return run.outcome(job, true);
                 }
             }
             if !done.contains(&false) || clock.now().saturating_sub(start) >= WAIT_MAX {
                 break;
             }
             if cancel.is_cancelled() {
-                return finish(&pair, &fit, true);
+                return run.outcome(job, true);
             }
             clock.sleep(POLL);
             if cancel.is_cancelled() {
-                return finish(&pair, &fit, true);
+                return run.outcome(job, true);
             }
         }
         for (i, app) in apps.iter().enumerate() {
             if !done[i] {
-                pair.fail(i, wait[i].timed_out(app));
+                run.fail(i, wait[i].timed_out(app));
             }
         }
 
-        // 4. 칸보다 넓은 창의 최소 너비를 기억하고, 다시 계산해 영역이 바뀐 창만 다시 설정한다(6.1 6단계).
-        let mut learned = false;
-        for (i, app) in apps.iter().enumerate() {
-            // 화면 영역보다 넓은 값은 최소 너비가 아니다(창이 바뀌었거나 전체 화면이 됨) — 기억하지 않는다.
-            if let Some(p) = &pair.placed[i]
-                && p.actual.w > p.target.w + TOLERANCE
-                && p.actual.w <= job.area.w
-            {
-                self.min_widths.insert(app.to_string(), p.actual.w);
-                learned = true;
+        // 4. 칸보다 큰 창의 최소 크기를 배우고, 다시 계산해 영역이 바뀐 창만 다시 설정한다.
+        //    새로 배운 것이 없을 때까지, 최대 창 수만큼 (4.3).
+        for _ in 0..n {
+            if !self.learn(&run) {
+                break;
             }
-        }
-        if learned {
-            fit = self.fit(job);
-            for (i, app) in apps.iter().enumerate() {
-                let target = slot(&fit, i);
-                let Some(p) = pair.placed[i].as_mut() else { continue };
+            let fresh = self.items(job);
+            for (i, it) in fresh.into_iter().enumerate() {
+                let target = it.slot.rect;
+                run.items[i] = it;
+                let Some(p) = run.placed[i].as_mut() else { continue };
                 p.target = target;
                 if within_tolerance(p.actual, target) {
                     continue;
                 }
                 match b.set_frame(&p.w, target) {
                     Ok(actual) => p.actual = actual,
-                    Err(e) => pair.fail(i, to_warning(&e, app)),
+                    Err(e) => run.fail(i, to_warning(&e, &apps[i])),
                 }
             }
             if cancel.is_cancelled() {
-                return finish(&pair, &fit, true);
+                return run.outcome(job, true);
             }
         }
 
-        // 5. 포커스가 아닌 창 → 포커스 창 순서로 앞으로 가져오고 포커스 앱을 활성화한다(5.3; 겹치면 포커스 창이 위, 6.3).
-        let focus = match job.focus {
-            Side::Left => 0,
-            Side::Right => 1,
-        };
-        for i in [1 - focus, focus] {
-            if let Some(Err(e)) = pair.placed[i].as_ref().map(|p| b.raise(&p.w)) {
-                pair.fail(i, to_warning(&e, apps[i]));
+        // 5. 정해 둔 순서대로 앞으로 가져오고(겹치면 뒤에 올린 창이 위), 포커스 앱을 활성화한다(4.5, 3판 Q9).
+        for app in &job.raise_order {
+            let Some(i) = apps.iter().position(|a| a == app) else { continue };
+            if let Some(Err(e)) = run.placed[i].as_ref().map(|p| b.raise(&p.w)) {
+                run.fail(i, to_warning(&e, app));
             }
         }
-        if let Some(Err(e)) = pair.placed[focus].as_ref().map(|p| b.focus(apps[focus], &p.w)) {
-            pair.fail(focus, to_warning(&e, apps[focus]));
+        if let Some(i) = apps.iter().position(|a| *a == job.focus)
+            && let Some(Err(e)) = run.placed[i].as_ref().map(|p| b.focus(&job.focus, &p.w))
+        {
+            run.fail(i, to_warning(&e, &job.focus));
         }
 
-        finish(&pair, &fit, false)
+        run.outcome(job, false)
     }
 }
 
@@ -386,40 +474,11 @@ fn place<B: WindowBackend>(b: &B, app: &str, w: B::W, target: Rect) -> Result<Pl
     Ok(Placed { w, target, actual })
 }
 
-/// 넘친 창이 있으면 최소 너비 경고, 실패한 앱은 그 경고.
-fn overflowed<W>(fit: &Fit, pair: &Pair<W>, i: usize) -> bool {
-    let flag = if i == 0 { fit.left_overflow } else { fit.right_overflow };
-    pair.placed[i].as_ref().is_some_and(|p| flag || overflows(p.target, p.actual))
-}
-
-fn warnings<W>(apps: &[&str; 2], fit: &Fit, pair: &Pair<W>) -> Vec<Warning> {
-    let mut out: Vec<Warning> = pair.skipped.iter().flatten().cloned().collect();
-    for (i, app) in apps.iter().enumerate() {
-        if overflowed(fit, pair, i) {
-            out.push(Warning::Overflow(app.to_string()));
-        }
-    }
-    out
-}
-
-fn log_entries<W>(apps: &[&str; 2], fit: &Fit, pair: &Pair<W>) -> Vec<LogEntry> {
-    (0..2)
-        .map(|i| {
-            let code = match &pair.skipped[i] {
-                Some(w) => Some(w.code()),
-                None if overflowed(fit, pair, i) => Some("overflow"),
-                None => None,
-            };
-            let target = pair.placed[i].as_ref().map_or(slot(fit, i), |p| p.target);
-            LogEntry { app: apps[i].to_string(), target, actual: pair.placed[i].as_ref().map(|p| p.actual), code }
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::core::requests::Mailbox;
+    use crate::core::tree::{Dir, Kind as Layout};
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
     use std::rc::Rc;
@@ -475,6 +534,7 @@ mod tests {
         kind: Kind,
         frame: Rect,
         min_w: Option<f64>,
+        min_h: Option<f64>,
         fail: Option<(&'static str, BackendError)>,
         /// 전체 화면 해제에 걸리는 시간. None이면 끝내 풀리지 않는다.
         unfull_after: Option<Duration>,
@@ -490,7 +550,7 @@ mod tests {
     }
     impl Default for Sim {
         fn default() -> Self {
-            Sim { running: true, installed: true, appear_after: Some(ms(0)), appears_at: ms(0), kind: Kind::Window, frame: OFF, min_w: None, fail: None, unfull_after: Some(ms(400)), unfull_at: None, gap_while_unfull: false, opens_as: Kind::Window, fail_until: None, find_cost: ms(0) }
+            Sim { running: true, installed: true, appear_after: Some(ms(0)), appears_at: ms(0), kind: Kind::Window, frame: OFF, min_w: None, min_h: None, fail: None, unfull_after: Some(ms(400)), unfull_at: None, gap_while_unfull: false, opens_as: Kind::Window, fail_until: None, find_cost: ms(0) }
         }
     }
     #[derive(Clone, Debug, PartialEq)]
@@ -509,7 +569,7 @@ mod tests {
     }
     impl Fake {
         fn new() -> Self {
-            let apps = ["slack", "pickle", "muse", "chrome"].iter().map(|a| (a.to_string(), Sim::default())).collect();
+            let apps = ["slack", "pickle", "muse", "chrome", "a", "b", "c"].iter().map(|a| (a.to_string(), Sim::default())).collect();
             Fake { clock: Rc::new(FakeClock::default()), apps: RefCell::new(apps), calls: RefCell::new(vec![]), on_set_frame: RefCell::new(None) }
         }
         fn with(self, app: &str, f: impl FnOnce(&mut Sim)) -> Self {
@@ -608,7 +668,7 @@ mod tests {
             }
             let mut apps = self.apps.borrow_mut();
             let s = apps.get_mut(w).unwrap();
-            let actual = Rect { w: target.w.max(s.min_w.unwrap_or(0.)), ..target };
+            let actual = Rect { w: target.w.max(s.min_w.unwrap_or(0.)), h: target.h.max(s.min_h.unwrap_or(0.)), ..target };
             s.frame = actual;
             Ok(actual)
         }
@@ -620,14 +680,29 @@ mod tests {
         }
     }
 
-    fn job(preset: usize) -> Job {
-        let (left, right, split) = match preset {
-            1 => ("slack", "pickle", 0.52),
-            2 => ("muse", "pickle", 0.5),
-            3 => ("muse", "chrome", 0.4),
-            _ => unreachable!(),
-        };
-        Job { preset_index: preset - 1, left: left.into(), right: right.into(), split, focus: Side::Left, area: A }
+    fn app(a: &str) -> Node {
+        Node::App(a.into())
+    }
+    fn h(children: Vec<(Node, f64)>) -> Node {
+        Node::Container { kind: Layout::Tiles, dir: Dir::H, children }
+    }
+    fn v(children: Vec<(Node, f64)>) -> Node {
+        Node::Container { kind: Layout::Tiles, dir: Dir::V, children }
+    }
+
+    /// 내장 화면 하나에 트리 하나인 요청. 앞으로 가져오기 순서는 `tree::raise_order`(accordion 앞 앱은 첫 앱).
+    fn tab_job(tab_index: usize, root: Node, focus: &str) -> Job {
+        let raise_order = tree::raise_order(&[&root], &|_, _| 0, focus);
+        Job { tab_index, screens: vec![ScreenJob { screen: Screen::Builtin, area: A, root }], padding: 30., raise_order, focus: focus.into() }
+    }
+
+    /// 기본 설정 파일에서 읽은 탭 1~3 (4판 3.2: 3판 프리셋과 같은 좌표, 합격 기준 S1-L2-R3). 가짜 backend는 앱 이름을 식별자로 쓴다.
+    fn job(tab: usize) -> Job {
+        let cfg = crate::core::config::parse(crate::core::config::DEFAULT_TOML, |_| true).config;
+        let t = &cfg.tabs[tab - 1];
+        let mut j = tab_job(tab - 1, t.builtin.clone().unwrap(), &t.focus);
+        j.padding = cfg.accordion_padding;
+        j
     }
 
     fn run(f: &Fake, st: &mut Applier, preset: usize) -> Outcome {
@@ -1073,10 +1148,10 @@ mod tests {
         assert_eq!(f.set_frames("pickle").len(), 0);
         *f.clock.on_sleep.borrow_mut() = None;
         let (c, tok_c) = mail.try_take().unwrap();
-        assert_eq!(c.preset_index, 2, "B는 C로 바뀌어 시작되지 않는다");
+        assert_eq!(c.tab_index, 2, "B는 C로 바뀌어 시작되지 않는다");
         assert!(mail.try_take().is_none());
         let oc = st.apply(&f, f.clock.as_ref(), &tok_c, &c);
-        assert!(!oc.cancelled && oc.preset_index == 2);
+        assert!(!oc.cancelled && oc.tab_index == 2);
         assert_eq!(f.set_frames("muse").len(), 1);
         assert_eq!(f.set_frames("chrome").len(), 1);
     }
@@ -1111,9 +1186,9 @@ mod tests {
     #[test] // L2-A16
     fn a16_outcome_has_preset_and_warnings() {
         let o = run(&Fake::new(), &mut Applier::new(), 2);
-        assert_eq!((o.preset_index, o.warnings.len()), (1, 0));
+        assert_eq!((o.tab_index, o.warnings.len()), (1, 0));
         let o = run(&Fake::new().with("muse", |s| s.kind = Kind::NoWindow), &mut Applier::new(), 2);
-        assert_eq!((o.preset_index, o.warnings.len()), (1, 1));
+        assert_eq!((o.tab_index, o.warnings.len()), (1, 1));
     }
 
     #[test] // R1: 로그는 앱 키·영역·코드만
@@ -1123,5 +1198,133 @@ mod tests {
         assert_eq!(o.log.len(), 2);
         assert_eq!((o.log[0].app.as_str(), o.log[0].target, o.log[0].actual, o.log[0].code), ("slack", r(3440., 530., 703., 849.), Some(r(3440., 530., 703., 849.)), None));
         assert_eq!((o.log[1].app.as_str(), o.log[1].actual, o.log[1].code), ("pickle", None, Some("no_window")));
+    }
+
+    // ---- 4판: 앱 N개 ----
+
+    fn frame_of(f: &Fake, a: &str) -> Rect {
+        f.apps.borrow()[a].frame
+    }
+
+    #[test]
+    fn three_apps_one_tab() {
+        let f = Fake::new();
+        let j = tab_job(3, h(vec![(app("muse"), 0.4), (v(vec![(app("pickle"), 1.), (app("chrome"), 1.)]), 0.6)]), "muse");
+        let o = Applier::new().apply(&f, f.clock.as_ref(), &CancelToken::never(), &j);
+        assert!(o.warnings.is_empty(), "{:?}", o.warnings);
+        assert_eq!(f.set_frames("muse"), [r(3440., 530., 541., 849.)]);
+        assert_eq!(f.set_frames("pickle"), [r(3981., 530., 811., 425.)]);
+        assert_eq!(f.set_frames("chrome"), [r(3981., 955., 811., 424.)]);
+        assert_eq!(o.log.iter().map(|e| e.app.as_str()).collect::<Vec<_>>(), ["muse", "pickle", "chrome"]);
+    }
+
+    #[test]
+    fn raise_follows_job_order() {
+        let f = Fake::new();
+        let mut j = tab_job(0, h(vec![(app("muse"), 1.), (app("slack"), 1.), (app("chrome"), 1.)]), "muse");
+        j.raise_order = vec!["slack".into(), "chrome".into(), "muse".into()];
+        Applier::new().apply(&f, f.clock.as_ref(), &CancelToken::never(), &j);
+        let tail: Vec<(&str, String)> = f.calls().iter().rev().take(4).rev().map(|c| (c.m, c.app.clone())).collect();
+        assert_eq!(tail, [("raise", "slack".into()), ("raise", "chrome".into()), ("raise", "muse".into()), ("focus", "muse".into())]);
+    }
+
+    #[test]
+    fn overflow_learning_converges_in_one_apply() {
+        let f = Fake::new().with("a", |s| s.min_w = Some(500.)).with("b", |s| s.min_w = Some(300.));
+        let j = tab_job(0, h(vec![(app("a"), 1.), (app("b"), 1.), (app("c"), 2.)]), "a");
+        let mut st = Applier::new();
+        let o = st.apply(&f, f.clock.as_ref(), &CancelToken::never(), &j);
+        assert_eq!(frame_of(&f, "a"), r(3440., 530., 500., 849.));
+        assert_eq!(frame_of(&f, "b"), r(3940., 530., 300., 849.));
+        assert_eq!(frame_of(&f, "c"), r(4240., 530., 552., 849.));
+        assert!(o.warnings.contains(&Warning::Overflow("a".into())) && o.warnings.contains(&Warning::Overflow("b".into())));
+        assert!(!o.warnings.contains(&Warning::Overflow("c".into())));
+        f.clear();
+        st.apply(&f, f.clock.as_ref(), &CancelToken::never(), &j);
+        assert_eq!(f.total("set_frame"), 0, "두 번째 전환은 창을 움직이지 않는다");
+    }
+
+    #[test] // Review Focus 5
+    fn min_learned_in_one_tab_used_in_another() {
+        let f = Fake::new().with("muse", |s| s.min_w = Some(700.));
+        let mut st = Applier::new();
+        run(&f, &mut st, 3);
+        f.clear();
+        run(&f, &mut st, 2);
+        assert_eq!(f.count("set_frame", "muse"), 0, "탭 3에서 놓인 자리 그대로");
+        assert_eq!(f.set_frames("pickle"), [r(4140., 530., 652., 849.)], "첫 목표부터 배운 최소 너비 반영");
+    }
+
+    #[test]
+    fn height_overflow_warns() {
+        let f = Fake::new().with("pickle", |s| s.min_h = Some(600.)).with("chrome", |s| s.min_h = Some(652.));
+        let j = tab_job(0, v(vec![(app("pickle"), 1.), (app("chrome"), 1.)]), "pickle");
+        let o = Applier::new().apply(&f, f.clock.as_ref(), &CancelToken::never(), &j);
+        assert_eq!(frame_of(&f, "pickle"), r(3440., 530., 1352., 600.));
+        assert_eq!(frame_of(&f, "chrome"), r(3440., 727., 1352., 652.));
+        assert!(o.warnings.contains(&Warning::OverflowHeight("pickle".into())));
+        assert!(o.warnings.contains(&Warning::OverflowHeight("chrome".into())));
+        assert_eq!(Warning::OverflowHeight("x".into()).message(), "칸보다 높음(최소 높이) — 겹쳐 맞춤");
+        assert!(!o.warnings.iter().any(|w| matches!(w, Warning::Overflow(_))));
+    }
+
+    #[test]
+    fn taller_than_area_is_not_remembered() {
+        let f = Fake::new().with("pickle", |s| s.min_h = Some(2000.));
+        let mut st = Applier::new();
+        run(&f, &mut st, 1);
+        f.clear();
+        run(&f, &mut st, 1);
+        assert_eq!(f.set_frames("pickle"), [r(4143., 530., 649., 849.)], "화면보다 높은 값은 배우지 않아 같은 목표를 다시 준다");
+    }
+
+    #[test]
+    fn log_entries_carry_screen() {
+        let f = Fake::new();
+        let mut j = job(1);
+        j.screens.push(ScreenJob { screen: Screen::External, area: r(0., 0., 3440., 1410.), root: app("chrome") });
+        let o = Applier::new().apply(&f, f.clock.as_ref(), &CancelToken::never(), &j);
+        let screens: Vec<(&str, Screen)> = o.log.iter().map(|e| (e.app.as_str(), e.screen)).collect();
+        assert_eq!(screens, [("slack", Screen::Builtin), ("pickle", Screen::Builtin), ("chrome", Screen::External)]);
+        assert_eq!(f.set_frames("chrome"), [r(0., 0., 3440., 1410.)]);
+    }
+
+    /// 3판(90b3696) 호출 기록 고정값과 비교 (4판 합격 기준 S1-L2-R5). 고정값은 3판 코드에서
+    /// `WRITE_GOLDEN=1 cargo test golden_v3_calls`로 만든다. 시나리오: (1) 창이 다른 곳 (2) 이미 제자리(두 번째 전환)
+    /// (3) 포커스 아닌 앱이 꺼져 있고 750 ms 뒤 창 (4) 왼쪽 앱 최소 너비 700.
+    #[test]
+    fn golden_v3_calls() {
+        let mut out = String::new();
+        for tab in 1..=3 {
+            let (l, r) = [("slack", "pickle"), ("muse", "pickle"), ("muse", "chrome")][tab - 1];
+            for sc in 1..=4 {
+                let f = match sc {
+                    3 => Fake::new().with(r, |s| {
+                        s.running = false;
+                        s.appear_after = Some(ms(750));
+                    }),
+                    4 => Fake::new().with(l, |s| s.min_w = Some(700.)),
+                    _ => Fake::new(),
+                };
+                let mut st = Applier::new();
+                let mut o = run(&f, &mut st, tab);
+                if sc == 2 {
+                    f.clear();
+                    o = run(&f, &mut st, tab);
+                }
+                out.push_str(&format!("== tab {tab} scenario {sc}\n"));
+                for c in f.calls() {
+                    out.push_str(&format!("{} {} {:?}\n", c.m, c.app, c.arg));
+                }
+                out.push_str(&format!("warnings {:?}\n", o.warnings));
+            }
+        }
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/core/testdata/apply_calls_v3.txt");
+        if std::env::var("WRITE_GOLDEN").is_ok() {
+            std::fs::create_dir_all(std::path::Path::new(path).parent().unwrap()).unwrap();
+            std::fs::write(path, &out).unwrap();
+        } else {
+            assert_eq!(out, std::fs::read_to_string(path).unwrap());
+        }
     }
 }
