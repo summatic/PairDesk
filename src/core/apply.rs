@@ -516,7 +516,7 @@ mod tests {
 
     fn job(preset: usize) -> Job {
         let (left, right, split) = match preset {
-            1 => ("slack", "pickle", 0.5),
+            1 => ("slack", "pickle", 0.52),
             2 => ("muse", "pickle", 0.5),
             3 => ("muse", "chrome", 0.4),
             _ => unreachable!(),
@@ -536,8 +536,8 @@ mod tests {
     fn a1_places_both_windows_half() {
         let f = Fake::new();
         let o = run(&f, &mut Applier::new(), 1);
-        assert_eq!(f.set_frames("slack"), [r(3440., 530., 676., 849.)]);
-        assert_eq!(f.set_frames("pickle"), [r(4116., 530., 676., 849.)]);
+        assert_eq!(f.set_frames("slack"), [r(3440., 530., 703., 849.)]);
+        assert_eq!(f.set_frames("pickle"), [r(4143., 530., 649., 849.)]);
         for app in ["slack", "pickle"] {
             let m = methods_for(&f, app);
             let p = m.iter().position(|x| *x == "prepare").unwrap();
@@ -558,7 +558,7 @@ mod tests {
         let ts: Vec<_> = f.calls().iter().filter(|c| c.app == "pickle" && c.m == "find_window").map(|c| c.t).collect();
         assert_eq!(&ts[..4], [ms(0), ms(250), ms(500), ms(750)]);
         assert!(f.clock.sleeps.borrow().iter().all(|d| *d == ms(250)));
-        assert_eq!(f.set_frames("pickle"), [r(4116., 530., 676., 849.)]);
+        assert_eq!(f.set_frames("pickle"), [r(4143., 530., 649., 849.)]);
         assert!(o.warnings.is_empty(), "{:?}", o.warnings);
     }
 
@@ -607,8 +607,8 @@ mod tests {
     #[test] // L2-A6, R2
     fn a6_within_2pt_skips_set_frame_but_raises() {
         let f = Fake::new()
-            .with("slack", |s| s.frame = r(3442., 532., 678., 847.))
-            .with("pickle", |s| s.frame = r(4114., 528., 674., 851.));
+            .with("slack", |s| s.frame = r(3442., 532., 705., 847.))
+            .with("pickle", |s| s.frame = r(4141., 528., 647., 851.));
         run(&f, &mut Applier::new(), 1);
         assert_eq!(f.total("set_frame"), 0);
         assert_eq!(f.total("raise"), 2);
@@ -618,8 +618,8 @@ mod tests {
     #[test] // L2-A7, R2
     fn a7_3pt_moves_only_that_window() {
         let f = Fake::new()
-            .with("slack", |s| s.frame = r(3443., 530., 676., 849.))
-            .with("pickle", |s| s.frame = r(4116., 530., 676., 849.));
+            .with("slack", |s| s.frame = r(3443., 530., 703., 849.))
+            .with("pickle", |s| s.frame = r(4143., 530., 649., 849.));
         run(&f, &mut Applier::new(), 1);
         assert_eq!(f.set_frames("slack").len(), 1);
         assert_eq!(f.set_frames("pickle").len(), 0);
@@ -821,7 +821,7 @@ mod tests {
         let f = Fake::new().with("pickle", |s| s.kind = Kind::NoWindow);
         let o = run(&f, &mut Applier::new(), 1);
         assert_eq!(o.log.len(), 2);
-        assert_eq!((o.log[0].app.as_str(), o.log[0].target, o.log[0].actual, o.log[0].code), ("slack", r(3440., 530., 676., 849.), Some(r(3440., 530., 676., 849.)), None));
+        assert_eq!((o.log[0].app.as_str(), o.log[0].target, o.log[0].actual, o.log[0].code), ("slack", r(3440., 530., 703., 849.), Some(r(3440., 530., 703., 849.)), None));
         assert_eq!((o.log[1].app.as_str(), o.log[1].actual, o.log[1].code), ("pickle", None, Some("no_window")));
     }
 }

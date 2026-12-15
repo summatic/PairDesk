@@ -19,7 +19,7 @@ name = "Slack – 피클"
 hotkey = "Ctrl+Alt+Digit1"
 left = "slack"
 right = "pickle"
-split = 0.5
+split = 0.52
 focus = "slack"
 
 [[presets]]
@@ -219,7 +219,7 @@ mod tests {
         assert!(l.errors.is_empty(), "{:?}", l.errors);
         assert_eq!(names(&l), [P1, P2, P3]);
         let p = &l.config.presets;
-        assert_eq!((p[0].left.as_str(), p[0].right.as_str(), p[0].split, p[0].focus.as_str()), ("slack", "pickle", 0.5, "slack"));
+        assert_eq!((p[0].left.as_str(), p[0].right.as_str(), p[0].split, p[0].focus.as_str()), ("slack", "pickle", 0.52, "slack"));
         assert_eq!((p[1].left.as_str(), p[1].right.as_str(), p[1].split, p[1].focus.as_str()), ("muse", "pickle", 0.5, "muse"));
         assert_eq!((p[2].left.as_str(), p[2].right.as_str(), p[2].split, p[2].focus.as_str()), ("muse", "chrome", 0.4, "muse"));
         assert_eq!(p.iter().map(|p| p.hotkey.as_str()).collect::<Vec<_>>(), ["Ctrl+Alt+Digit1", "Ctrl+Alt+Digit2", "Ctrl+Alt+Digit3"]);
@@ -293,7 +293,7 @@ mod tests {
 
     #[test] // L2-C11
     fn all_invalid_falls_back_to_defaults() {
-        let text = DEFAULT_TOML.replace("split = 0.5", "split = 0.9").replace("split = 0.4", "split = 0.9");
+        let text = DEFAULT_TOML.replace("split = 0.52", "split = 0.9").replace("split = 0.5", "split = 0.9").replace("split = 0.4", "split = 0.9");
         let l = parse(&text, hk);
         assert_eq!(names(&l), [P1, P2, P3]);
         assert_eq!(l.errors.len(), 3);

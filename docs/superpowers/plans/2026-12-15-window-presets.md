@@ -14,7 +14,7 @@
 
 - 번들 ID `com.hanseok.pairdesk`, 앱 이름 `Pairdesk`, `LSUIElement = true`.
 - 설정 경로 `~/Library/Application Support/pairdesk/config.toml`, 로그 `~/Library/Logs/pairdesk/pairdesk.log`(최근 1 MB, 숫자·코드만, R1).
-- 기본 프리셋: ⌃⌥1 slack|pickle split 0.5 focus slack · ⌃⌥2 muse|pickle 0.5 focus muse · ⌃⌥3 muse|chrome 0.4 focus muse. 번들 ID: `com.tinyspeck.slackmacgap`, `com.google.Chrome`, `com.meta.endo`, `com.pickle.desktop`.
+- 기본 프리셋: ⌃⌥1 slack|pickle split 0.52 focus slack · ⌃⌥2 muse|pickle 0.5 focus muse · ⌃⌥3 muse|chrome 0.4 focus muse. 번들 ID: `com.tinyspeck.slackmacgap`, `com.google.Chrome`, `com.meta.endo`, `com.pickle.desktop`.
 - 반올림 `left = floor(W×split+0.5)`, `right = W−left`. 제자리 허용 오차: 각 차이 ≤ 2 pt면 옮기지 않음(R2).
 - 실행 대기 250 ms 간격 최대 10초, AX 메시징 타임아웃 1.0초, 전환 1회 최대 10초(R3, R4).
 - split 0.2~0.8. 같은 앱 좌우 금지. 단축키 겹침 금지(R5).
@@ -208,7 +208,7 @@ impl Applier { pub fn new() -> Self; pub fn apply<B: WindowBackend>(&mut self, b
 ```
 
 - [ ] **Step 1: 실패하는 테스트** (가짜 backend는 호출 기록 `Vec<Call>`과 앱별 시나리오를 가진다)
-  - `places_both_windows_half` — 두 창 set_frame이 (3440,530,676,849)/(4116,530,676,849).
+  - `places_both_windows_half` — 두 창 set_frame이 (3440,530,703,849)/(4143,530,649,849) (프리셋 1 split 0.52).
   - `already_in_place_skips_set_frame` — frame이 목표와 2 pt 이내면 set_frame 호출 0회.
   - `launches_and_waits_for_window` — is_running false → launch 1회, 가짜 시계로 750 ms 뒤 창 생김 → 배치됨, 실제 sleep 없음.
   - `gives_up_after_10s` — 창이 안 생기면 `NoWindowAfterLaunch`, sleep 합계 10 s(250 ms×40).
