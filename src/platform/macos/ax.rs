@@ -93,6 +93,21 @@ impl Ax {
             .collect())
     }
 
+    /// 목록 속성의 항목 수(실험·진단용).
+    pub fn count(&self, name: &'static str) -> Result<isize, AxError> {
+        let mut n: objc2_core_foundation::CFIndex = 0;
+        check(unsafe { self.0.attribute_value_count(&CFString::from_static_str(name), NonNull::from(&mut n)) })?;
+        Ok(n)
+    }
+
+    /// 속성 값의 CF 형식 이름(실험·진단용). 값 자체는 돌려주지 않는다.
+    pub fn type_name(&self, name: &'static str) -> Result<String, AxError> {
+        let v = self.copy(name)?;
+        let id = objc2_core_foundation::CFGetTypeID(Some(&v));
+        let desc = objc2_core_foundation::CFCopyTypeIDDescription(id).map(|d| d.to_string());
+        Ok(desc.unwrap_or_default())
+    }
+
     /// 참/거짓 속성(AXMinimized, AXFullScreen, AXMain, AXFrontmost, AXHidden). 값이 없으면 None.
     pub fn bool_attr(&self, name: &'static str) -> Result<Option<bool>, AxError> {
         match self.copy(name) {

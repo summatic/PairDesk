@@ -54,6 +54,8 @@ pub fn run(args: &[String]) {
         "hotkey" => hotkey(),
         "minsize" => minsize(&bundle),
         "q12" => q12(&bundle),
+        "reopen" => reopen(&bundle),
+        "unfull" => unfull(&bundle),
         _ => log("알 수 없는 실험"),
     }
     log("--- 끝");
@@ -69,6 +71,10 @@ fn windows(bundle: &str) {
             Ok(None) => log(&format!("{attr}: 없음")),
             Err(e) => log(&format!("{attr}: 오류 {e:?}")),
         }
+    }
+    log(&format!("AXWindows 개수={:?} 형식={:?}", app.count("AXWindows"), app.type_name("AXWindows")));
+    if let Ok(Some(w)) = app.element("AXMainWindow") {
+        log(&format!("주 창 AXFullScreen 형식={:?} AXMinimized 형식={:?}", w.type_name("AXFullScreen"), w.type_name("AXMinimized")));
     }
     match app.elements("AXWindows") {
         Ok(ws) => {
@@ -174,4 +180,40 @@ fn q12(bundle: &str) {
         format!("작업 스레드: url={} unhide={unhide:?} activate={act:?} 앞 앱={}", url.is_some(), fmt(frontmost_pid()))
     });
     log(&h.join().unwrap_or_else(|_| "작업 스레드 패닉".into()));
+}
+
+/// 실행 중인데 창이 없는 앱에 "다시 열기"(Dock 아이콘 클릭과 같음)를 보내고 창이 생기는지 본다.
+fn reopen(bundle: &str) {
+    use objc2_app_kit::NSWorkspaceOpenConfiguration;
+    let Some(pid) = pid_of(bundle) else { return log("실행 중 아님") };
+    let ws = NSWorkspace::sharedWorkspace();
+    let Some(url) = ws.URLForApplicationWithBundleIdentifier(&NSString::from_str(bundle)) else { return log("앱 경로 없음") };
+    let config = NSWorkspaceOpenConfiguration::configuration();
+    config.setActivates(false);
+    let start = Instant::now();
+    ws.openApplicationAtURL_configuration_completionHandler(&url, &config, None);
+    let app = Ax::app(pid);
+    while start.elapsed() < Duration::from_secs(10) {
+        if let Ok(Some(w)) = app.element("AXMainWindow") {
+            log(&format!("{}ms 뒤 주 창: {} 앞 앱={}", start.elapsed().as_millis(), describe(&w), fmt(frontmost_pid())));
+            return;
+        }
+        sleep(Duration::from_millis(250));
+    }
+    log("10초 안에 창 없음");
+}
+
+/// 전체 화면 창을 AXFullScreen=false로 풀고, 일반 창이 될 때까지 걸린 시간과 영역을 본다.
+fn unfull(bundle: &str) {
+    let Some(pid) = pid_of(bundle) else { return log("실행 중 아님") };
+    let app = Ax::app(pid);
+    let Ok(Some(w)) = app.element("AXMainWindow") else { return log("주 창 없음") };
+    log(&format!("전: {} AXWindows={:?}", describe(&w), app.count("AXWindows")));
+    let start = Instant::now();
+    log(&format!("AXFullScreen=false 결과={:?}", w.set_bool("AXFullScreen", false)));
+    while start.elapsed() < Duration::from_secs(5) {
+        sleep(Duration::from_millis(250));
+        let full = w.bool_attr("AXFullScreen");
+        log(&format!("{}ms: full={full:?} {} AXWindows={:?}", start.elapsed().as_millis(), describe(&w), app.count("AXWindows")));
+    }
 }
