@@ -35,7 +35,8 @@ enum UserEvent {
     Hotkey(GlobalHotKeyEvent),
     Menu(MenuEvent),
     TrayClicked,
-    Applied(Outcome, u128),
+    /// 요청 번호와 결과(None이면 작업 스레드가 전환 중 멈춤).
+    Applied(Option<Outcome>, u128, u64),
 }
 
 #[derive(Clone)]
@@ -71,8 +72,8 @@ impl Env for MacEnv<'_> {
     fn screens(&mut self) -> Vec<ScreenInfo> {
         screens::screens(self.mtm)
     }
-    fn submit(&mut self, job: Job) {
-        self.worker.submit(job);
+    fn submit(&mut self, job: Job, seq: u64) {
+        self.worker.submit(job, seq);
     }
 }
 
@@ -162,7 +163,7 @@ pub fn run() {
         }));
     }
     let s = send.clone();
-    let worker = Worker::spawn(move |o, ms| s(UserEvent::Applied(o, ms)));
+    let worker = Worker::spawn(move |o, ms, seq| s(UserEvent::Applied(o, ms, seq)));
 
     // 메인 스레드에서 만든다(03 L1-3). 등록을 유지하려고 이벤트 루프가 끝날 때까지 붙잡아 둔다.
     let manager = GlobalHotKeyManager::new().ok();
@@ -172,13 +173,13 @@ pub fn run() {
     let mut hotkey_ids: Vec<Option<u32>> = Vec::new();
     let mut tray: Option<TrayIcon> = None;
     let mut actions: Vec<(MenuId, Action)> = Vec::new();
+    let mut shown: Vec<MenuItemSpec> = Vec::new();
 
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         let Some(mtm) = MainThreadMarker::new() else {
             return;
         };
-        let mut refresh = false;
         match event {
             Event::NewEvents(StartCause::Init) => {
                 let loaded = match &path {
@@ -200,7 +201,6 @@ pub fn run() {
                 let mut c = Controller::new(loaded.config, errors, ok);
                 c.menu.trusted = permissions::is_trusted();
                 ctl = Some(c);
-                refresh = true;
             }
             Event::UserEvent(e) => {
                 let Some(c) = ctl.as_mut() else { return };
@@ -208,20 +208,14 @@ pub fn run() {
                     mtm,
                     worker: &worker,
                 };
-                // 메뉴는 바뀔 때만 다시 만든다(열려 있는 메뉴를 바꾸지 않도록).
-                refresh = match e {
+                match e {
                     UserEvent::Hotkey(h) if h.state == HotKeyState::Pressed => {
                         if let Some(i) = hotkey_ids.iter().position(|id| *id == Some(h.id)) {
                             c.switch(&mut env, i);
                         }
-                        true
                     }
-                    UserEvent::Hotkey(_) => false,
-                    UserEvent::TrayClicked => {
-                        let before = c.menu.trusted;
-                        c.menu_opened(&mut env);
-                        c.menu.trusted != before
-                    }
+                    UserEvent::Hotkey(_) => {}
+                    UserEvent::TrayClicked => c.menu_opened(&mut env),
                     UserEvent::Menu(m) => {
                         match actions
                             .iter()
@@ -245,24 +239,28 @@ pub fn run() {
                             Some(Action::Quit) => *flow = ControlFlow::Exit,
                             None => {}
                         }
-                        true
                     }
-                    UserEvent::Applied(o, ms) => {
-                        let entries = c.applied(&o);
+                    UserEvent::Applied(Some(o), ms, seq) => {
+                        let entries = c.applied(&o, seq);
                         if let Some(l) = &file_log
                             && !o.cancelled
                         {
                             l.write(now_ms(), ms, o.tab_index, &entries);
                         }
-                        true
                     }
-                };
+                    UserEvent::Applied(None, _, seq) => c.failed(seq),
+                }
             }
             _ => {}
         }
-        if refresh && let Some(c) = &ctl {
-            let (menu, acts) = build_menu(&menu_model(&c.menu));
+        // 메뉴 내용이 바뀔 때만 다시 만든다(열려 있는 메뉴를 쓸데없이 바꾸지 않도록, 리뷰 I1).
+        let Some(c) = &ctl else { return };
+        let items = menu_model(&c.menu);
+        if tray.is_none() || items != shown {
+            let (menu, acts) = build_menu(&items);
             actions = acts;
+            shown = items;
+            // 아이콘 느낌표는 menu_model과 같은 상태(권한·경고)에서 나오므로 함께 바꾼다.
             let title = if c.menu.alert() { "▣!" } else { "▣" };
             match &tray {
                 Some(t) => {

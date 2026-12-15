@@ -16,7 +16,7 @@
 | ID | Layer | Given | When | Then | 확인 방법 |
 | --- | --- | --- | --- | --- | --- |
 | L1-1 | 1 | 저장소 루트 | `cargo build`, `cargo clippy --all-targets` | 둘 다 종료 코드 0, clippy warning 0개(R11) | 명령 출력 |
-| L1-2 | 1 | 묶은 `.app` | `open` 후 5초 기다림 | 프로세스가 살아 있다(`pgrep`), 그 5초 동안의 `log show --predicate 'process == "<실행 파일 이름>"' --last 10s`에 error·fault 수준 줄이 없다 | 명령 출력 |
+| L1-2 | 1 | 묶은 `.app` | `open` 후 5초 기다림 | 프로세스가 살아 있다(`pgrep`), 그 5초 동안의 `log show --predicate 'process == "<실행 파일 이름>"' --last 10s`에 fault 수준 줄이 없고, error 수준 줄은 macOS 시스템 구성 요소(appintents·BaseBoard·libxpc)가 남긴 것뿐이다(모든 AppKit 앱에 남는 줄, 2026-12-15 사용자 결정) | 명령 출력 |
 | L1-3 | 1 | 소스 | 메뉴 아이콘·메뉴 생성 위치 확인 | `tray-icon` 생성은 `StartCause::Init` 처리 안, 단축키 관리자 생성은 메인 스레드, 메뉴 내용 변경은 이벤트 루프 프록시로 받은 이벤트 처리 안에서만 한다 | 코드 확인 |
 | L1-4 | 1 | 소스 | 화면 측정 호출 위치 확인 | `platform::macos::screens`(4판: 모든 화면 측정, 4.1) 호출이 메인 스레드 이벤트 처리에서만 있고, 작업 스레드 코드에는 없다 | 코드 확인 |
 | L1-5 | 1 | L3 시험을 모두 마친 뒤 | `~/Library/Logs/DiagnosticReports`에서 우리 앱 이름 검색 | 시험 시간 이후 만들어진 충돌 보고서 0개 | 명령 출력 |

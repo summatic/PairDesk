@@ -23,7 +23,7 @@
 | L1-5 | 1 | L1-4 | `codesign -dvv <APP>` | `Signature=adhoc`가 없고, `Authority=`에 사용자가 만든 인증서 이름이 있으며 `Identifier=com.hanseok.pairdesk` | 명령 출력 |
 | L1-6 | 1 | L1-4 | `codesign -d -r- <APP>` | designated requirement에 `identifier "com.hanseok.pairdesk"`과 인증서 조건(`certificate leaf` 등)이 있고, `cdhash` 조건만으로 되어 있지 않다 | 명령 출력 |
 | L1-7 | 1 | L1-6 출력을 저장해 둠 | 소스에 주석 한 줄 같은 무해한 변경을 넣고 다시 빌드·묶기·서명(평가자는 임시 브랜치 또는 복사본에서 하고 원래 코드는 되돌린다) | `codesign -dvv`의 CDHash는 바뀌고, `codesign -d -r-` 출력은 이전과 글자 단위로 같다(다시 빌드해도 권한 유지의 근거) | `diff` |
-| L1-8 | 1 | L1-4 | `open <APP>` 후 5초 | 프로세스가 살아 있고, `lsappinfo info -only type <번들 ID>` 또는 Dock에 아이콘이 없음으로 UIElement 앱임을 확인, 로그에 error·fault 줄 없음 | 명령 출력 |
+| L1-8 | 1 | L1-4 | `open <APP>` 후 5초 | 프로세스가 살아 있고, `lsappinfo info -only type <번들 ID>` 또는 Dock에 아이콘이 없음으로 UIElement 앱임을 확인, 로그는 L1-2(03-menubar-hotkeys)와 같은 조건: fault 수준 줄이 없고, error 수준 줄은 macOS 시스템 구성 요소(appintents·BaseBoard·libxpc)가 남긴 것뿐이다(모든 AppKit 앱에 남는 줄, 2026-12-15 사용자 결정) | 명령 출력 |
 | L1-9 | 1 | 저장소 루트 | `cargo tree`에서 `reqwest`, `ureq`, `hyper`, `curl`, `wry`, `webkit` 검색 | 0건(외부 전송·웹뷰 없음, app-safety) | 명령 출력 |
 | L1-10 | 1 | 전체 소스·설정 파일·묶음 스크립트 | 비밀번호·토큰·쿠키·인증서 개인키 경로나 값 검색(`password`, `token`, `cookie`, `.p12`) | 0건 | `grep -rni` |
 | L1-11 | 1 | 사용자가 로그 파일 끝에 시험용 더미 줄을 붙여 1.5 MB로 만든 상태(실제 기록 아님) | 전환 한 번 뒤 `stat -f %z ~/Library/Logs/pairdesk/pairdesk.log` | 1,048,576 바이트 이하이고, 방금 전환 기록이 파일 끝에 있다(R1 최근 1 MB만 유지) | 명령 출력 |
