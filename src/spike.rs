@@ -215,6 +215,25 @@ fn hotkey(bundle: &str) {
 fn minsize(bundle: &str) {
     let Some(pid) = pid_of(bundle) else { return log("실행 중 아님") };
     let Ok(Some(w)) = Ax::app(pid).element("AXMainWindow") else { return log("주 창 없음") };
+    let was_full = w.bool_attr("AXFullScreen").ok().flatten() == Some(true);
+    if was_full {
+        log(&format!("전체 화면 해제: {:?}", w.set_bool("AXFullScreen", false)));
+        // 해제 애니메이션이 끝나 일반 창 크기가 될 때까지(크기가 1초 동안 그대로일 때까지, 최대 6초) 기다린다.
+        let t = Instant::now();
+        let mut last = None;
+        let mut stable_since = Instant::now();
+        while t.elapsed() < Duration::from_secs(6) {
+            sleep(Duration::from_millis(200));
+            let now = w.size().ok().map(|s| (s.width, s.height));
+            if now != last {
+                last = now;
+                stable_since = Instant::now();
+            } else if stable_since.elapsed() >= Duration::from_secs(1) {
+                break;
+            }
+        }
+        log(&format!("{}ms 뒤 일반 창: full={:?} 크기={last:?}", t.elapsed().as_millis(), w.bool_attr("AXFullScreen")));
+    }
     let (Ok(p), Ok(s)) = (w.position(), w.size()) else { return log("영역을 읽지 못함") };
     log(&format!("원래: {} {} {} {}", p.x, p.y, s.width, s.height));
     let r = w.set_size(CGSize::new(300.0, 300.0));
@@ -226,6 +245,9 @@ fn minsize(bundle: &str) {
     let _ = w.set_position(p);
     sleep(Duration::from_millis(300));
     log(&format!("되돌림: {:?} {:?}", w.position().map(|a| (a.x, a.y)), w.size().map(|a| (a.width, a.height))));
+    if was_full {
+        log(&format!("전체 화면 복구: {:?}", w.set_bool("AXFullScreen", true)));
+    }
 }
 
 /// Q12: NSWorkspace 조회, unhide, activate를 작업 스레드에서 부른다(컴파일되면 메인 스레드 표식이 필요 없다는 뜻).
