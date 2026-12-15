@@ -75,7 +75,7 @@ assets/Info.plist         번들 정보
 - [ ] **Step 1: 사용자에게 코드 서명 인증서 생성을 요청**
   키체인 접근 → 인증서 지원 → 인증서 생성: 이름 `comm-tool-dev`, 신원 유형 "자체 서명 루트", 인증서 유형 "코드 서명". 만든 뒤 신뢰 설정이 필요한지(Q6) 확인 결과를 `_workspace/00_spikes.md`에 적는다. 확인: `security find-identity -v -p codesigning`에 `comm-tool-dev`가 보임.
 - [ ] **Step 2: `Cargo.toml` 작성** — 패키지 `comm-tool`, edition 2024. 의존성은 Tech Stack 목록. objc2 계열 피처는 쓰는 클래스(NSWorkspace, NSRunningApplication, NSScreen, NSWorkspaceOpenConfiguration, AXUIElement, AXValue, CGDisplayIsBuiltin)만 켠다.
-- [ ] **Step 3: `assets/Info.plist`** — `CFBundleIdentifier com.hanseok.pairdesk`, `CFBundleName Pairdesk`, `CFBundleExecutable comm-tool`, `LSUIElement true`, `LSMinimumSystemVersion 14.0`.
+- [ ] **Step 3: `assets/Info.plist`** — `CFBundleIdentifier com.hanseok.pairdesk`, `CFBundleName Pairdesk`, `CFBundleExecutable pairdesk`, `LSUIElement true`, `LSMinimumSystemVersion 14.0`.
 - [ ] **Step 4: `scripts/bundle.sh`** — `cargo build --release` → `dist/Pairdesk.app/Contents/{MacOS/pairdesk,Info.plist}` 조립 → `codesign --force -s comm-tool-dev --identifier com.hanseok.pairdesk "dist/Pairdesk.app"`. 인증서가 없으면 Step 1 안내를 출력하고 실패 종료.
 - [ ] **Step 5: 확인**
   Run: `cargo build && cargo clippy --all-targets -- -D warnings && cargo tree -d | grep -E "^objc2" ; scripts/bundle.sh && codesign -d -r- "dist/Pairdesk.app"`
