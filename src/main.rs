@@ -4,7 +4,13 @@
 mod app;
 mod core;
 mod platform;
+mod spike;
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(i) = args.iter().position(|a| a == "--spike") {
+        spike::run(&args[i + 1..]);
+        return;
+    }
     app::run();
 }
