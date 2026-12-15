@@ -183,3 +183,48 @@ mod tests {
         assert!(!within_tolerance(A, Rect { h: A.h - 3., ..A }));
     }
 }
+
+#[cfg(test)]
+mod eval_stage2 {
+    use super::*;
+    fn r(x: f64, y: f64, w: f64, h: f64) -> Rect { Rect { x, y, w, h } }
+    fn ext(f: Rect) -> ScreenInfo { ScreenInfo { builtin: false, frame_cocoa: f, visible_cocoa: f } }
+    const B_F: Rect = Rect { x: 3440., y: 61., w: 1352., h: 878. };
+    fn b() -> ScreenInfo { ScreenInfo { builtin: true, frame_cocoa: B_F, visible_cocoa: Rect { h: 849., ..B_F } } }
+    const XF: Rect = Rect { x: 0., y: 0., w: 3440., h: 1440. };
+    fn x() -> ScreenInfo { ScreenInfo { builtin: false, frame_cocoa: XF, visible_cocoa: Rect { h: 1415., ..XF } } }
+    const YF: Rect = Rect { x: -2560., y: 0., w: 2560., h: 1440. };
+    const PF: Rect = Rect { x: 0., y: 0., w: 2560., h: 1440. };
+    const QF: Rect = Rect { x: -2560., y: 0., w: 2560., h: 1440. };
+    const SF: Rect = Rect { x: 4792., y: 0., w: 1024., h: 768. };
+    fn pk(s: &[ScreenInfo], bt: bool) -> (Option<Rect>, Option<Rect>) {
+        let (a, e) = pick_screens(s, bt);
+        (a.map(|i| s[i].frame_cocoa), e.map(|i| s[i].frame_cocoa))
+    }
+    #[test] fn s1() {
+        assert_eq!(pk(&[x(), b(), ext(YF)], true), (Some(B_F), Some(XF)));
+        assert_eq!(pk(&[ext(YF), b(), x()], true), (Some(B_F), Some(XF)));
+    }
+    #[test] fn s2() {
+        assert_eq!(pk(&[ext(PF), b(), ext(QF)], true).1, Some(QF));
+        assert_eq!(pk(&[ext(QF), b(), ext(PF)], true).1, Some(QF));
+        assert_eq!(pk(&[ext(PF), b(), ext(QF)], false).1, Some(QF));
+    }
+    #[test] fn s3() { assert_eq!(pk(&[x(), ext(YF)], true), (Some(XF), Some(YF))); }
+    #[test] fn s4() { assert_eq!(pk(&[x()], true), (Some(XF), None)); }
+    #[test] fn s5() { assert_eq!(pk(&[x()], false).1, Some(XF)); }
+    #[test] fn s6() { assert_eq!(pk(&[b()], false).1, None); }
+    #[test] fn s7() {
+        const { assert!(B_F.w * B_F.h > SF.w * SF.h) };
+        assert_eq!(pk(&[b(), ext(SF)], true), (Some(B_F), Some(SF)));
+        assert_eq!(pk(&[b(), ext(SF)], false).1, Some(SF));
+        // 순서 바꿔도
+        assert_eq!(pk(&[ext(SF), b()], true), (Some(B_F), Some(SF)));
+    }
+    #[test] fn s8() {
+        let z = ScreenInfo { builtin: false, frame_cocoa: r(4792., 0., 1920., 1080.), visible_cocoa: r(4792., 0., 1920., 1080.) };
+        let s = [x(), z];
+        assert_eq!(usable_area(&s, 0), r(0., 25., 3440., 1415.));
+        assert_eq!(usable_area(&s, 1), r(4792., 360., 1920., 1080.));
+    }
+}

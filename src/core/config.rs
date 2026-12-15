@@ -1289,3 +1289,27 @@ mod eval_stage1 {
         whole_file_default(&t);
     }
 }
+
+#[cfg(test)]
+mod eval_stage2 {
+    use super::*;
+    const APPS: &str = "[apps]\nslack = { macos = \"s\" }\nchrome = { macos = \"c\" }\nmuse = { macos = \"m\" }\npickle = { macos = \"p\" }\n";
+    fn hk(_: &str) -> bool { true }
+    fn cfg(body: &str) -> String {
+        format!("{APPS}\n[[tabs]]\nname = \"ok\"\nhotkey = \"Ctrl+Alt+Digit1\"\nfocus = \"slack\"\nbuiltin = {{ app = \"slack\" }}\n\n[[tabs]]\nname = \"X\"\nhotkey = \"Ctrl+Alt+Digit2\"\n{body}\n")
+    }
+    #[test] fn c1() {
+        let l = parse(&cfg("focus = \"muse\"\nbuiltin = { layout = \"h_tiles\", children = [{ app = \"muse\" }, { app = \"chrome\" }] }\nexternal = { layout = \"h_tiles\", children = [{ app = \"chrome\" }] }"), hk);
+        let names: Vec<_> = l.config.tabs.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["ok"]);
+        assert_eq!(l.errors.len(), 1, "{:?}", l.errors);
+        assert!(matches!(l.errors[0], ConfigError::DuplicateApp { .. }), "{:?}", l.errors);
+        assert!(l.errors[0].to_string().contains("X"));
+    }
+    #[test] fn c2() {
+        let l = parse(&cfg("focus = \"pickle\"\nexternal = { layout = \"h_tiles\", children = [{ app = \"pickle\" }] }"), hk);
+        assert!(l.errors.is_empty(), "{:?}", l.errors);
+        assert_eq!(l.config.tabs.len(), 2);
+        assert!(l.config.tabs[1].builtin.is_none() && l.config.tabs[1].external.is_some());
+    }
+}

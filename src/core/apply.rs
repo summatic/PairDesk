@@ -1679,6 +1679,81 @@ mod tests {
         assert!(o.cancelled && o.warnings.is_empty());
     }
 
+    // ================= 평가자 2단계 시험 =================
+    fn b_alone_criterion() -> ScreenInfo {
+        ScreenInfo { builtin: true, frame_cocoa: r(3440., 61., 1352., 878.), visible_cocoa: r(3440., 61., 1352., 849.) }
+    }
+    #[test] fn e2_a1() {
+        let f = Fake::new();
+        let j = screen_job(&a1_tab(), &[ext_screen(), mbp_screen()]);
+        assert_eq!(j.screens.iter().map(|s| s.area).collect::<Vec<_>>(), [A, E]);
+        let o = Applier::new().apply(&f, f.clock.as_ref(), &CancelToken::never(), &j);
+        assert!(o.warnings.is_empty());
+        assert_eq!(f.set_frames("muse"), [r(3440., 530., 541., 849.)]);
+        assert_eq!(f.set_frames("chrome"), [r(3981., 530., 811., 849.)]);
+        assert_eq!(f.set_frames("pickle"), [r(0., 25., 3440., 1415.)]);
+        assert_eq!((f.count("raise", "chrome"), f.count("raise", "pickle"), f.count("raise", "muse")), (1, 1, 1));
+        let c = f.calls();
+        let pos = |m: &str, a: &str| c.iter().position(|x| x.m == m && x.app == a).unwrap();
+        assert!(pos("raise", "chrome") < pos("raise", "muse") && pos("raise", "pickle") < pos("raise", "muse"));
+        let n = c.len();
+        assert_eq!((c[n - 2].m, c[n - 2].app.as_str(), c[n - 1].m, c[n - 1].app.as_str()), ("raise", "muse", "focus", "muse"));
+    }
+    #[test] fn e2_a2_q1_known() {
+        let f = q1(Fake::new());
+        let mut st = Applier::new();
+        for (a, w, h) in [("slack", 694., 400.), ("chrome", 620., 652.), ("muse", 480., 512.), ("pickle", 375., 600.)] {
+            st.min_sizes.insert(a.into(), MinSize { w, h });
+        }
+        let tab = tab_of("focus = \"muse\"\nbuiltin = { layout = \"h_tiles\", children = [{ app = \"muse\" }] }\nexternal = { layout = \"v_tiles\", children = [{ app = \"pickle\" }, { app = \"chrome\" }] }");
+        let o = st.apply(&f, f.clock.as_ref(), &CancelToken::never(), &screen_job(&tab, &[ext_screen(), mbp_screen()]));
+        assert_eq!(f.set_frames("pickle"), [r(0., 25., 3440., 708.)]);
+        assert_eq!(f.set_frames("chrome"), [r(0., 733., 3440., 707.)]);
+        assert!(o.warnings.is_empty(), "{:?}", o.warnings);
+    }
+    fn a3_check(screens: &[ScreenInfo]) {
+        let f = Fake::new();
+        let j = screen_job(&a1_tab(), screens);
+        let area = j.screens[0].area;
+        assert_eq!(j.screens.len(), 1);
+        let o = Applier::new().apply(&f, f.clock.as_ref(), &CancelToken::never(), &j);
+        assert_eq!(f.set_frames("muse"), [r(area.x, area.y, 541., 849.)]);
+        assert_eq!(f.set_frames("chrome"), [r(area.x + 541., area.y, 811., 849.)]);
+        assert!(methods_for(&f, "pickle").is_empty(), "{:?}", methods_for(&f, "pickle"));
+        assert_eq!(o.warnings.len(), 1);
+        assert!(o.warnings[0].message().starts_with("외장 모니터 없음"));
+        assert_eq!(o.warnings[0], Warning::NoExternal("뮤즈 – 크롬 / 피클".into()));
+        assert!(!o.cancelled);
+        let mut s = crate::app::state::MenuState { trusted: true, tabs: vec![], last_applied: None, warnings: vec![], config_errors: vec![] };
+        crate::app::state::on_outcome(&mut s, &o, &|a| a.to_string());
+        assert_eq!(s.last_applied, Some(3));
+        assert_eq!(s.warnings.len(), 1);
+        assert!(s.warnings[0].starts_with("외장 모니터 없음") && s.warnings[0].contains("뮤즈 – 크롬 / 피클"), "{:?}", s.warnings);
+    }
+    #[test] fn e2_a3_criterion_b() { a3_check(&[b_alone_criterion()]); }
+    #[test] fn e2_a3_b_as_primary() { a3_check(&[mbp_screen_alone()]); }
+    #[test] fn e2_a4() {
+        let f = Fake::new().with("chrome", |s| s.frame = r(100., 100., 800., 600.)).with("slack", |s| s.frame = r(300., 300., 800., 600.));
+        let o = run(&f, &mut Applier::new(), 3);
+        assert_eq!(f.set_frames("chrome"), [r(3981., 530., 811., 849.)]);
+        assert!(methods_for(&f, "slack").is_empty());
+        assert!(o.warnings.is_empty());
+    }
+    #[test] fn e2_a5() {
+        let f = Fake::new().with("pickle", |s| s.min_w = Some(1500.));
+        let tab = tab_of("focus = \"chrome\"\nexternal = { layout = \"h_tiles\", children = [{ app = \"pickle\", size = 0.4 }, { app = \"chrome\", size = 0.6 }] }");
+        let j = screen_job(&tab, &[ext_screen(), mbp_screen()]);
+        assert_eq!(j.screens.len(), 1);
+        assert_eq!(j.screens[0].area, E);
+        let mut st = Applier::new();
+        st.apply(&f, f.clock.as_ref(), &CancelToken::never(), &j);
+        assert_eq!(f.set_frames("pickle")[0].w, 1376.);
+        assert_eq!(f.set_frames("chrome").last(), Some(&r(1500., 25., 1940., 1415.)));
+        f.clear();
+        st.apply(&f, f.clock.as_ref(), &CancelToken::never(), &j);
+        assert_eq!(f.total("set_frame"), 0);
+    }
+
     #[test] // Task 2 리뷰 Important 1
     fn focus_in_skipped_tree_moves_to_first_placed_app() {
         let f = Fake::new();
