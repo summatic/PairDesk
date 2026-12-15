@@ -57,6 +57,8 @@ pub fn run(args: &[String]) {
         "reopen" => reopen(&bundle),
         "unfull" => unfull(&bundle),
         "listen" => listen(),
+        "stack" => stack(&args[1..]),
+        "front" => front(),
         _ => log("알 수 없는 실험"),
     }
     log("--- 끝");
@@ -326,4 +328,178 @@ fn listen() {
         _ => "알 수 없음",
     };
     log(&format!("입력 모니터링(IOHIDCheckAccess ListenEvent) = {status} ({meaning})"));
+}
+
+// ---- 4판 Task 3 실험: Q-T1(accordion 겹침 순서), Q-T3(맨 앞 앱 읽기) ----
+
+/// 화면에 보이는 일반 창(layer 0)의 소유 pid를 위에서 아래 순서로. 창 이름·내용은 읽지 않는다.
+fn window_order() -> Vec<i32> {
+    use objc2_core_foundation::{CFDictionary, CFNumber};
+    use objc2_core_graphics::{CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID, kCGWindowLayer, kCGWindowOwnerPID};
+    let Some(list) = CGWindowListCopyWindowInfo(CGWindowListOption::OptionOnScreenOnly, kCGNullWindowID) else { return vec![] };
+    let num = |d: &CFDictionary, key: &objc2_core_foundation::CFString| -> Option<i32> {
+        // SAFETY: 창 정보 사전의 값은 CFNumber다(문서). 키는 CoreGraphics 상수.
+        let v = unsafe { d.value((key as *const objc2_core_foundation::CFString).cast()) };
+        (!v.is_null()).then(|| unsafe { &*v.cast::<CFNumber>() }).and_then(|n| n.as_i32())
+    };
+    (0..list.count())
+        .filter_map(|i| {
+            // SAFETY: 배열 원소는 CFDictionary다(문서).
+            let d = unsafe { &*list.value_at_index(i).cast::<CFDictionary>() };
+            let (layer, pid) = unsafe { (num(d, kCGWindowLayer), num(d, kCGWindowOwnerPID)) };
+            (layer == Some(0)).then_some(pid).flatten()
+        })
+        .collect()
+}
+
+/// 겹침 순서를 글자로: A·B·C는 실험 앱, 그 밖은 '.'(앞 12개).
+fn order_line(pids: &[Option<i32>; 3]) -> String {
+    window_order()
+        .iter()
+        .take(12)
+        .map(|p| match pids.iter().position(|q| *q == Some(*p)) {
+            Some(0) => 'A',
+            Some(1) => 'B',
+            Some(2) => 'C',
+            _ => '.',
+        })
+        .collect()
+}
+
+fn front_letter(pids: &[Option<i32>; 3]) -> char {
+    let f = frontmost_pid();
+    match pids.iter().position(|q| q.is_some() && *q == f) {
+        Some(0) => 'A',
+        Some(1) => 'B',
+        Some(2) => 'C',
+        _ => '.',
+    }
+}
+
+fn activate_bundle(bundle: &str) -> bool {
+    let apps = NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(bundle));
+    apps.iter().next().is_some_and(|a| a.activateWithOptions(NSApplicationActivationOptions::empty()))
+}
+
+fn first_window(pid: i32) -> Option<Ax> {
+    let app = Ax::app(pid);
+    app.element("AXMainWindow").ok().flatten().or_else(|| app.elements("AXWindows").ok()?.into_iter().next())
+}
+
+/// 단축키 ⌃⌥1~4를 `secs`초 동안 등록하고, 누를 때마다 메인 스레드에서 `on(번호)`를 부른다.
+/// `tray`가 있으면 메뉴 막대에 그 이름들로 메뉴 항목을 만들고, 고르면 `on(10 + 순번)`.
+fn press_loop(secs: u64, tray: &[&str], mut on: impl FnMut(usize) + 'static) {
+    use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
+    use std::str::FromStr;
+    use tao::event::{Event, StartCause};
+    use tao::event_loop::{ControlFlow, EventLoopBuilder};
+    use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
+    use tray_icon::menu::{Menu, MenuEvent, MenuItem};
+
+    let mut event_loop = EventLoopBuilder::new().build();
+    event_loop.set_activation_policy(ActivationPolicy::Accessory);
+    let manager = GlobalHotKeyManager::new().expect("단축키 관리자");
+    let mut ids = Vec::new();
+    for n in 1..=4 {
+        let hk = HotKey::from_str(&format!("Ctrl+Alt+Digit{n}")).expect("형식");
+        log(&format!("등록 ⌃⌥{n}: {:?}", manager.register(hk).map_err(|e| e.to_string())));
+        ids.push(hk.id());
+    }
+    let names: Vec<String> = tray.iter().map(|s| s.to_string()).collect();
+    let mut items: Vec<MenuItem> = Vec::new();
+    let mut icon = None;
+    let start = Instant::now();
+    event_loop.run(move |event, _, flow| {
+        let _keep = (&manager, &icon);
+        *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(50));
+        if let Event::NewEvents(StartCause::Init) = event
+            && !names.is_empty()
+        {
+            let menu = Menu::new();
+            for n in &names {
+                let it = MenuItem::new(n, true, None);
+                menu.append(&it).expect("메뉴");
+                items.push(it);
+            }
+            icon = tray_icon::TrayIconBuilder::new().with_title("PD실험").with_menu(Box::new(menu)).build().ok();
+            log(&format!("메뉴 막대 아이콘: {}", icon.is_some()));
+        }
+        while let Ok(e) = GlobalHotKeyEvent::receiver().try_recv() {
+            if e.state == HotKeyState::Pressed
+                && let Some(i) = ids.iter().position(|id| *id == e.id)
+            {
+                on(i + 1);
+            }
+        }
+        while let Ok(e) = MenuEvent::receiver().try_recv() {
+            if let Some(i) = items.iter().position(|it| *it.id() == e.id) {
+                on(10 + i);
+            }
+        }
+        if start.elapsed() > Duration::from_secs(secs) {
+            log(&format!("{secs}초 경과, 종료"));
+            log("--- 끝");
+            *flow = ControlFlow::Exit;
+        }
+    });
+}
+
+/// Q-T1. 실험 앱 A·B(창을 같은 자리에 계단으로)와 C(다른 앱).
+/// 누를 때마다 먼저 "B가 A 위, C가 맨 앞"으로 맞춘 뒤 방식을 하나 해 보고 겹침 순서를 기록한다.
+/// ⌃⌥1 = 방식 a: B 창 AXRaise → A 창 AXRaise → C 활성화. ⌃⌥2 = 방식 b: B·A·C 앱을 차례로 활성화.
+/// ⌃⌥3 = 방식 a에서 C 활성화 없이(비활성 앱 AXRaise만). 기대: A가 B보다 위.
+fn stack(bundles: &[String]) {
+    if bundles.len() < 3 {
+        log("번들 ID 셋이 필요");
+        return;
+    }
+    let b: Vec<String> = bundles[..3].to_vec();
+    press_loop(240, &[], move |n| {
+        let b = b.clone();
+        std::thread::spawn(move || {
+            let pids = [pid_of(&b[0]), pid_of(&b[1]), pid_of(&b[2])];
+            let (Some(pa), Some(pb)) = (pids[0], pids[1]) else { log("A·B 실행 중 아님"); return };
+            let (Some(wa), Some(wb)) = (first_window(pa), first_window(pb)) else { log("A·B 창 없음"); return };
+            let pause = || sleep(Duration::from_millis(400));
+            // 준비: 계단 자리, A → B → C 순으로 활성화해 B가 A 위, C가 맨 앞.
+            let _ = wb.set_position(objc2_core_foundation::CGPoint { x: 200., y: 200. });
+            let _ = wa.set_position(objc2_core_foundation::CGPoint { x: 260., y: 240. });
+            for s in [&b[0], &b[1], &b[2]] {
+                activate_bundle(s);
+                pause();
+            }
+            log(&format!("⌃⌥{n} 준비 뒤 순서={} 앞={}", order_line(&pids), front_letter(&pids)));
+            let how = match n {
+                1 | 3 => {
+                    let r = (wb.raise().is_ok(), wa.raise().is_ok());
+                    if n == 1 {
+                        activate_bundle(&b[2]);
+                    }
+                    format!("방식 a AXRaise B·A={r:?}{}", if n == 1 { " → C 활성화" } else { " (C 활성화 없음)" })
+                }
+                2 => {
+                    let r: Vec<bool> = [&b[1], &b[0], &b[2]].iter().map(|s| activate_bundle(s)).collect();
+                    format!("방식 b 활성화 B·A·C={r:?}")
+                }
+                _ => return,
+            };
+            pause();
+            let order = order_line(&pids);
+            let a_above = order.find('A').zip(order.find('B')).map(|(a, b)| a < b);
+            log(&format!("⌃⌥{n} {how}: 순서={order} 앞={} A가 B 위={a_above:?}", front_letter(&pids)));
+        });
+    });
+}
+
+/// Q-T3. 단축키(⌃⌥1)와 메뉴 막대 메뉴 항목을 누를 때 메인 스레드에서 맨 앞 앱을 한 번 읽어
+/// "누르기 직전 맨 앞 앱"인지, Pairdesk(이 실험 앱)로 바뀌는지를 기록한다. 번들 ID는 실험 기록에만 남긴다.
+fn front() {
+    let me = NSRunningApplication::currentApplication().processIdentifier();
+    press_loop(240, &["탭 T 고르기", "탭 U 고르기"], move |n| {
+        let app = NSWorkspace::sharedWorkspace().frontmostApplication();
+        let id = app.as_ref().and_then(|a| a.bundleIdentifier()).map_or("-".into(), |s| s.to_string());
+        let is_me = app.map(|a| a.processIdentifier()) == Some(me);
+        let how = if n >= 10 { format!("메뉴 {}", n - 9) } else { format!("⌃⌥{n}") };
+        log(&format!("{how}: 맨 앞 앱={id} 이 앱={is_me}"));
+    });
 }
