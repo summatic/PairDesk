@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# 릴리스 빌드 → dist/Comm Tool.app 조립 → 자체 서명 인증서(comm-tool-dev)로 서명.
+# 릴리스 빌드 → dist/Pairdesk.app 조립 → 자체 서명 인증서(comm-tool-dev)로 서명.
 # 손쉬운 사용 권한은 서명(인증서 + 번들 ID)에 붙으므로, 같은 인증서로 서명하면 다시 빌드해도 권한이 유지된다.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 IDENTITY="${COMM_TOOL_SIGN_IDENTITY:-comm-tool-dev}"
-BUNDLE_ID="com.hanseok.comm-tool"
-APP="dist/Comm Tool.app"
+BUNDLE_ID="com.hanseok.pairdesk"
+APP="dist/Pairdesk.app"
 
 if ! security find-identity -v -p codesigning | grep -q "\"$IDENTITY\""; then
   cat >&2 <<MSG
@@ -21,7 +21,7 @@ fi
 cargo build --release
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
-cp target/release/comm-tool "$APP/Contents/MacOS/comm-tool"
+cp target/release/pairdesk "$APP/Contents/MacOS/pairdesk"
 cp assets/Info.plist "$APP/Contents/Info.plist"
 codesign --force --sign "$IDENTITY" --identifier "$BUNDLE_ID" "$APP"
 codesign --verify --verbose=1 "$APP"

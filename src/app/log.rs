@@ -18,9 +18,9 @@ impl FileLog {
         FileLog { path }
     }
 
-    /// `~/Library/Logs/comm-tool/comm-tool.log`
+    /// `~/Library/Logs/pairdesk/pairdesk.log`
     pub fn default_path() -> Option<PathBuf> {
-        Some(dirs::home_dir()?.join("Library/Logs/comm-tool/comm-tool.log"))
+        Some(dirs::home_dir()?.join("Library/Logs/pairdesk/pairdesk.log"))
     }
 
     /// 전환 한 번의 기록을 덧붙인다. 쓰지 못해도 앱 동작에는 영향을 주지 않는다.
@@ -81,9 +81,9 @@ mod tests {
     #[test] // R1 줄 형식
     fn writes_one_line_per_app_with_numbers_only() {
         let dir = tempfile::tempdir().unwrap();
-        let log = FileLog::new(dir.path().join("logs").join("comm-tool.log"));
+        let log = FileLog::new(dir.path().join("logs").join("pairdesk.log"));
         log.write(1_700_000_000_123, 42, 0, &entries());
-        let text = fs::read_to_string(dir.path().join("logs/comm-tool.log")).unwrap();
+        let text = fs::read_to_string(dir.path().join("logs/pairdesk.log")).unwrap();
         assert_eq!(
             text,
             "1700000000123 42 1 com.tinyspeck.slackmacgap 3440 530 676 849 3440 530 676 849 ok\n\
@@ -94,7 +94,7 @@ mod tests {
     #[test] // R1 최근 1 MB만
     fn keeps_only_recent_megabyte() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("comm-tool.log");
+        let path = dir.path().join("pairdesk.log");
         let log = FileLog::new(path.clone());
         for i in 0..20_000 {
             log.write(i, 0, 0, &entries());
@@ -111,6 +111,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("not-a-dir");
         fs::write(&file, "x").unwrap();
-        FileLog::new(file.join("comm-tool.log")).write(1, 1, 0, &entries());
+        FileLog::new(file.join("pairdesk.log")).write(1, 1, 0, &entries());
     }
 }

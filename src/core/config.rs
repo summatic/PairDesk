@@ -7,7 +7,7 @@ use std::fs;
 use std::path::Path;
 
 /// 설정 파일이 없을 때 만드는 기본 설정 (설계 6.5).
-pub const DEFAULT_TOML: &str = r#"# comm-tool 설정. 바꾼 뒤 앱을 다시 켜면 적용된다.
+pub const DEFAULT_TOML: &str = r#"# Pairdesk 설정. 바꾼 뒤 앱을 다시 켜면 적용된다.
 [apps]
 slack  = { macos = "com.tinyspeck.slackmacgap" }
 chrome = { macos = "com.google.Chrome" }
@@ -302,7 +302,7 @@ mod tests {
     #[test] // L2-C1, Review Focus 3
     fn missing_dir_creates_default() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("comm-tool").join("config.toml");
+        let path = dir.path().join("pairdesk").join("config.toml");
         let l = load_or_create(&path, hk);
         assert_eq!(fs::read_to_string(&path).unwrap(), DEFAULT_TOML);
         assert!(l.errors.is_empty());

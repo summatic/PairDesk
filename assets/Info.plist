@@ -3,13 +3,13 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleIdentifier</key>
-	<string>com.hanseok.comm-tool</string>
+	<string>com.hanseok.pairdesk</string>
 	<key>CFBundleName</key>
-	<string>Comm Tool</string>
+	<string>Pairdesk</string>
 	<key>CFBundleDisplayName</key>
-	<string>Comm Tool</string>
+	<string>Pairdesk</string>
 	<key>CFBundleExecutable</key>
-	<string>comm-tool</string>
+	<string>pairdesk</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

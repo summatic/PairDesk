@@ -4,7 +4,7 @@
 
 ## 공통 Given
 - 실제 창을 움직이는 확인은 손쉬운 사용 권한이 필요하다. 권한은 사용자가 `.app`에 직접 준다(터미널·`cargo run`에 주지 않는다, 설계 7절). 그래서 실제 창 동작은 Layer 3이다: **사용자가 단축키를 누르고, 좌표·경고는 평가자가 적용 기록 로그로 판정한다.**
-- 적용 기록 로그(R1): `~/Library/Logs/comm-tool/comm-tool.log`. 전환마다 앱 키, 목표 영역, 실제 영역, 경고 코드가 남는다. 아래 "로그"는 시험 직전 로그 끝 위치 이후에 생긴 줄만 본다.
+- 적용 기록 로그(R1): `~/Library/Logs/pairdesk/pairdesk.log`. 전환마다 앱 키, 목표 영역, 실제 영역, 경고 코드가 남는다. 아래 "로그"는 시험 직전 로그 끝 위치 이후에 생긴 줄만 본다.
 - **시험용 설정**: Layer 3 시험은 회사 계정 화면 대신 `config.toml`의 `[apps]`를 텍스트 편집기(`com.apple.TextEdit`), 미리보기(`com.apple.Preview`) 같은 시험용 앱으로 바꾼 설정에서 한다. 실제 네 앱 확인은 04-app-bundle.md L3에서 한다.
 - 내장 화면 사용 가능 영역은 측정 당시 1352 × 849 pt. 판정은 로그에 남은 그 전환의 대상 영역 값으로 계산한다. 허용 오차 2 pt.
 
@@ -21,7 +21,7 @@
 | L1-7 | 1 | `platform::macos` 소스 | AX 앱 요소 생성 코드 확인 | 앱별 AX 요소마다 `AXUIElementSetMessagingTimeout` 값 1.0초가 걸린다 | 코드 확인 |
 | L1-8 | 1 | `platform::macos` 소스 | 앱 실행·실행 확인 코드 확인 | `openApplicationAtURL` 설정의 `activates = false`, `is_running`은 매번 `runningApplicationsWithBundleIdentifier`로 새로 조회한다. 250 ms·10초 대기 반복은 backend가 아니라 `core::apply`에 있다(R3) | 코드 확인 |
 | L1-9 | 1 | 적용 기록 로그를 쓰는 소스 | 로그에 넘기는 값 확인 | 앱 키·영역 숫자·경고 코드·시각 외의 값(창 제목, AX 문자열 속성, 설정 파일 원문)을 넘기지 않고, 네트워크로 보내는 코드가 없다(R1, app-safety) | 코드 확인 |
-| L1-10 | 1 | L3 시험을 한 번 이상 한 뒤 | 로그 파일 확인 | 파일이 `~/Library/Logs/comm-tool/comm-tool.log`에 있고, 전환 한 번마다 짝 두 앱의 앱 키·목표 영역·실제 영역(또는 경고 코드)이 있다. 시험용 앱 창 제목(시험 전 사용자가 알려 준 문서 이름)을 `grep`하면 0건 | `cat`, `grep` |
+| L1-10 | 1 | L3 시험을 한 번 이상 한 뒤 | 로그 파일 확인 | 파일이 `~/Library/Logs/pairdesk/pairdesk.log`에 있고, 전환 한 번마다 짝 두 앱의 앱 키·목표 영역·실제 영역(또는 경고 코드)이 있다. 시험용 앱 창 제목(시험 전 사용자가 알려 준 문서 이름)을 `grep`하면 0건 | `cat`, `grep` |
 
 ## Layer 3 — 실제 창 동작 (시험용 설정, 사용자가 누르고 평가자가 로그로 판정)
 

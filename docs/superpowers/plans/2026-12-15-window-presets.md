@@ -12,13 +12,13 @@
 
 ## Global Constraints
 
-- 번들 ID `com.hanseok.comm-tool`, 앱 이름 `Comm Tool`, `LSUIElement = true`.
-- 설정 경로 `~/Library/Application Support/comm-tool/config.toml`, 로그 `~/Library/Logs/comm-tool/comm-tool.log`(최근 1 MB, 숫자·코드만, R1).
+- 번들 ID `com.hanseok.pairdesk`, 앱 이름 `Pairdesk`, `LSUIElement = true`.
+- 설정 경로 `~/Library/Application Support/pairdesk/config.toml`, 로그 `~/Library/Logs/pairdesk/pairdesk.log`(최근 1 MB, 숫자·코드만, R1).
 - 기본 프리셋: ⌃⌥1 slack|pickle split 0.5 focus slack · ⌃⌥2 muse|pickle 0.5 focus muse · ⌃⌥3 muse|chrome 0.4 focus muse. 번들 ID: `com.tinyspeck.slackmacgap`, `com.google.Chrome`, `com.meta.endo`, `com.pickle.desktop`.
 - 반올림 `left = floor(W×split+0.5)`, `right = W−left`. 제자리 허용 오차: 각 차이 ≤ 2 pt면 옮기지 않음(R2).
 - 실행 대기 250 ms 간격 최대 10초, AX 메시징 타임아웃 1.0초, 전환 1회 최대 10초(R3, R4).
 - split 0.2~0.8. 같은 앱 좌우 금지. 단축키 겹침 금지(R5).
-- 창 제목·내용을 읽지 않는다. 외부 전송 없음. 터미널에 손쉬운 사용 권한을 주지 않는다 — 권한이 필요한 확인은 항상 `open "dist/Comm Tool.app"`로 실행(`.claude/rules/app-safety.md`).
+- 창 제목·내용을 읽지 않는다. 외부 전송 없음. 터미널에 손쉬운 사용 권한을 주지 않는다 — 권한이 필요한 확인은 항상 `open "dist/Pairdesk.app"`로 실행(`.claude/rules/app-safety.md`).
 - 실제 앱 시험에서 입력이 생길 수 있으면 `[apps]`를 TextEdit·미리보기로 바꾼 시험용 설정에서 한다.
 - 커밋은 사용자가 승인할 때만(하네스 규칙). 각 태스크 끝의 커밋 단계는 "커밋 제안"이다.
 - `cargo clippy --all-targets -- -D warnings` 통과(R11).
@@ -56,7 +56,7 @@ src/
   app/worker.rs           작업 스레드, 요청 채널, 취소
   app/log.rs              파일 로그(R1)
   spike.rs                Task 2 실험 모드(Task 8에서 삭제)
-scripts/bundle.sh         빌드 → dist/Comm Tool.app → 서명
+scripts/bundle.sh         빌드 → dist/Pairdesk.app → 서명
 assets/Info.plist         번들 정보
 ```
 
@@ -70,16 +70,16 @@ assets/Info.plist         번들 정보
 - Create: `Cargo.toml`, `src/main.rs`, 모듈 `mod.rs`들(빈 껍데기), `assets/Info.plist`, `scripts/bundle.sh`
 
 **Interfaces:**
-- Produces: `scripts/bundle.sh` → `dist/Comm Tool.app`(서명됨). 이후 모든 실제 실행 확인은 이 스크립트 뒤 `open`으로 한다.
+- Produces: `scripts/bundle.sh` → `dist/Pairdesk.app`(서명됨). 이후 모든 실제 실행 확인은 이 스크립트 뒤 `open`으로 한다.
 
 - [ ] **Step 1: 사용자에게 코드 서명 인증서 생성을 요청**
   키체인 접근 → 인증서 지원 → 인증서 생성: 이름 `comm-tool-dev`, 신원 유형 "자체 서명 루트", 인증서 유형 "코드 서명". 만든 뒤 신뢰 설정이 필요한지(Q6) 확인 결과를 `_workspace/00_spikes.md`에 적는다. 확인: `security find-identity -v -p codesigning`에 `comm-tool-dev`가 보임.
 - [ ] **Step 2: `Cargo.toml` 작성** — 패키지 `comm-tool`, edition 2024. 의존성은 Tech Stack 목록. objc2 계열 피처는 쓰는 클래스(NSWorkspace, NSRunningApplication, NSScreen, NSWorkspaceOpenConfiguration, AXUIElement, AXValue, CGDisplayIsBuiltin)만 켠다.
-- [ ] **Step 3: `assets/Info.plist`** — `CFBundleIdentifier com.hanseok.comm-tool`, `CFBundleName Comm Tool`, `CFBundleExecutable comm-tool`, `LSUIElement true`, `LSMinimumSystemVersion 14.0`.
-- [ ] **Step 4: `scripts/bundle.sh`** — `cargo build --release` → `dist/Comm Tool.app/Contents/{MacOS/comm-tool,Info.plist}` 조립 → `codesign --force -s comm-tool-dev --identifier com.hanseok.comm-tool "dist/Comm Tool.app"`. 인증서가 없으면 Step 1 안내를 출력하고 실패 종료.
+- [ ] **Step 3: `assets/Info.plist`** — `CFBundleIdentifier com.hanseok.pairdesk`, `CFBundleName Pairdesk`, `CFBundleExecutable comm-tool`, `LSUIElement true`, `LSMinimumSystemVersion 14.0`.
+- [ ] **Step 4: `scripts/bundle.sh`** — `cargo build --release` → `dist/Pairdesk.app/Contents/{MacOS/pairdesk,Info.plist}` 조립 → `codesign --force -s comm-tool-dev --identifier com.hanseok.pairdesk "dist/Pairdesk.app"`. 인증서가 없으면 Step 1 안내를 출력하고 실패 종료.
 - [ ] **Step 5: 확인**
-  Run: `cargo build && cargo clippy --all-targets -- -D warnings && cargo tree -d | grep -E "^objc2" ; scripts/bundle.sh && codesign -d -r- "dist/Comm Tool.app"`
-  Expected: 빌드·clippy 통과, `cargo tree -d`에 objc2 계열 중복 버전 없음(있으면 피처/버전 조정), 서명 요구 조건에 `com.hanseok.comm-tool`과 인증서가 나옴.
+  Run: `cargo build && cargo clippy --all-targets -- -D warnings && cargo tree -d | grep -E "^objc2" ; scripts/bundle.sh && codesign -d -r- "dist/Pairdesk.app"`
+  Expected: 빌드·clippy 통과, `cargo tree -d`에 objc2 계열 중복 버전 없음(있으면 피처/버전 조정), 서명 요구 조건에 `com.hanseok.pairdesk`과 인증서가 나옴.
 - [ ] **Step 6: 커밋 제안** — `chore: scaffold rust menu bar app and signed bundle script`
 
 ---
@@ -96,7 +96,7 @@ assets/Info.plist         번들 정보
 **Interfaces:**
 - Produces: `platform::macos::permissions::{is_trusted() -> bool, prompt(), open_settings()}`
 
-실험은 모두 `open "dist/Comm Tool.app" --args --spike <name> ...`로 실행하고 결과를 로그 파일(R1 경로)에 숫자·코드로 쓴다. 창 제목은 쓰지 않는다.
+실험은 모두 `open "dist/Pairdesk.app" --args --spike <name> ...`로 실행하고 결과를 로그 파일(R1 경로)에 숫자·코드로 쓴다. 창 제목은 쓰지 않는다.
 
 - [ ] **Step 1: `permissions` 구현** — `AXIsProcessTrusted`, `AXIsProcessTrustedWithOptions(prompt)`, `open x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility`. 첫 실행으로 권한 요청 → 사용자가 켬.
 - [ ] **Step 2: `--spike windows <bundle>`** — `AXWindows` 각 창의 subrole, 위치, 크기, `AXMinimized`, `AXFullScreen`, `AXMain` 여부와 `AXMainWindow`/`AXFocusedWindow` 존재 여부를 기록. **Q8:** 사용자가 피클 창을 다른 데스크탑으로 옮기고·전체 화면으로 바꾸고 다시 실행 → 목록에 나오는지. **Q2/R10:** 뮤즈 주 창의 subrole(표준 창/패널), 크롬에서 개발자 도구를 별도 창으로 띄운 상태의 subrole.
@@ -243,7 +243,7 @@ impl Applier { pub fn new() -> Self; pub fn apply<B: WindowBackend>(&mut self, b
 - [ ] **Step 1: `ax.rs`** — `AxElement`(CFRetain/Release 소유), `app(pid)`, `set_timeout(1.0)`, `get_bool/get_point/get_size/get_string(subrole 전용)`, `set_bool/set_point/set_size`, `perform_raise`. 오류 코드 `kAXErrorCannotComplete`·타임아웃 → `NotResponding`, `kAXErrorInvalidUIElement` → `Gone`. 제목 속성 접근 함수는 만들지 않는다.
 - [ ] **Step 2: `backend.rs`** — 설계 5.3 그대로: 창 찾기(Main → Focused → Windows, 모두 표준 창 검사, 크롬 다중 창은 Main 우선, Task 2 결과 반영), prepare(unhide + AXMinimized=false), set_frame(위치→크기→위치 후 다시 읽기), raise, focus(Task 2 Q9에서 고른 방식 하나). `is_running`은 매번 `runningApplicationsWithBundleIdentifier`. launch는 `openApplicationAtURL` + `activates=false`. Task 2 Q12에서 메인 스레드 전용으로 확인된 호출은 `dispatch` 메인 큐로 동기 실행.
 - [ ] **Step 3: `screens.rs`** — `NSScreen::screens(mtm)`에서 `NSScreenNumber` → `CGDisplayIsBuiltin`, `frame`, `visibleFrame`.
-- [ ] **Step 4: 실행 확인 (시험용 설정)** — `src/spike.rs`에 `--spike apply <preset>` 추가(시험용 `[apps]` = TextEdit `com.apple.TextEdit`, 미리보기 `com.apple.Preview`). `scripts/bundle.sh && open "dist/Comm Tool.app" --args --spike apply 1` → 로그의 actual이 목표와 2 pt 이내. 앱 꺼진 상태·숨김·최소화·전체 화면도 같은 방법으로.
+- [ ] **Step 4: 실행 확인 (시험용 설정)** — `src/spike.rs`에 `--spike apply <preset>` 추가(시험용 `[apps]` = TextEdit `com.apple.TextEdit`, 미리보기 `com.apple.Preview`). `scripts/bundle.sh && open "dist/Pairdesk.app" --args --spike apply 1` → 로그의 actual이 목표와 2 pt 이내. 앱 꺼진 상태·숨김·최소화·전체 화면도 같은 방법으로.
 - [ ] **Step 5: 확인** — `cargo clippy --all-targets -- -D warnings` / 경고 0
 - [ ] **Step 6: 커밋 제안** — `feat(macos): accessibility window backend`
 
@@ -292,7 +292,7 @@ pub struct FileLog { path: PathBuf } impl FileLog { pub fn write(&self, preset: 
 - [ ] **Step 1: `worker.rs`** — `Worker::spawn(proxy) -> Worker`, `Worker::submit(job: Job)`(세대 번호 증가 → 이전 job 취소), 스레드 하나가 `Applier`와 `MacBackend`를 소유. 결과는 `EventLoopProxy<UserEvent::Applied{preset, outcome}>`로 보낸다. 실제 시계는 `std::thread::sleep`.
 - [ ] **Step 2: `mod.rs`** — tao `EventLoopBuilder::with_user_event`; `StartCause::Init`에서 `load_or_create` → `TrayIconBuilder`(템플릿 아이콘, `menu_model`로 muda 메뉴 구성) → `GlobalHotKeyManager::new()` + `register_all`. 단축키·메뉴 이벤트를 받으면: `permissions::is_trusted()` 재확인 → 없으면 상태 갱신만 → 있으면 `screens(mtm)` → `pick_target` → `Job` 만들어 `worker.submit`. `Applied` 이벤트 → `on_outcome` → `FileLog::write` → 메뉴 다시 구성. 메뉴를 열 때도 권한 재확인. "설정 파일 열기"는 `NSWorkspace openURL`.
 - [ ] **Step 3: `main.rs`에서 spike 분기 삭제, `spike.rs` 삭제** — 실험 결과는 `_workspace/00_spikes.md`와 설계 문서에 남아 있다.
-- [ ] **Step 4: 시험용 설정으로 실행 확인** — `config.toml`을 TextEdit·미리보기로 바꾼 시험용 설정으로 `scripts/bundle.sh && open "dist/Comm Tool.app"` → ⌃⌥1~3 눌러 로그 좌표 확인, 앱 실행 대기 중 메뉴가 열리는지, 대기 중 다른 단축키를 누르면 마지막 것만 적용되는지.
+- [ ] **Step 4: 시험용 설정으로 실행 확인** — `config.toml`을 TextEdit·미리보기로 바꾼 시험용 설정으로 `scripts/bundle.sh && open "dist/Pairdesk.app"` → ⌃⌥1~3 눌러 로그 좌표 확인, 앱 실행 대기 중 메뉴가 열리는지, 대기 중 다른 단축키를 누르면 마지막 것만 적용되는지.
 - [ ] **Step 5: 다시 빌드 후 권한 유지 확인** — `codesign -d -r-` 출력이 빌드 전후 같고, 권한 재요청 없이 동작.
 - [ ] **Step 6: 커밋 제안** — `feat(app): menu bar app wiring`
 

@@ -5,9 +5,9 @@
 ## 공통 Given
 - 자체 서명 코드 서명 인증서는 사용자가 키체인 접근에서 직접 만든다(Q6 확정 (a)). 평가자는 만들거나 신뢰 설정을 바꾸지 않는다.
 - 손쉬운 사용 권한을 켜고 끄는 것, `tccutil reset`은 사용자가 한다.
-- 번들 ID: `com.hanseok.comm-tool`. `.app` 경로는 구현 계획이 정한 경로(아래 `<APP>`).
+- 번들 ID: `com.hanseok.pairdesk`. `.app` 경로는 구현 계획이 정한 경로(아래 `<APP>`).
 - 배포 대상은 본인 Mac만(Q7 확정). 공증은 기준에 없다.
-- 좌표·경고·전환 여부는 적용 기록 로그(R1, `~/Library/Logs/comm-tool/comm-tool.log`)로 평가자가 판정한다. "로그"는 시험 직전 로그 끝 위치 이후의 줄만 본다. 키 입력·메뉴 클릭·눈으로 보는 것(앞 앱, 숨김·최소화 복원, 권한 화면)은 사용자가 한다.
+- 좌표·경고·전환 여부는 적용 기록 로그(R1, `~/Library/Logs/pairdesk/pairdesk.log`)로 평가자가 판정한다. "로그"는 시험 직전 로그 끝 위치 이후의 줄만 본다. 키 입력·메뉴 클릭·눈으로 보는 것(앞 앱, 숨김·최소화 복원, 권한 화면)은 사용자가 한다.
 
 ## Layer 1 — 운영
 
@@ -15,22 +15,22 @@
 | --- | --- | --- | --- | --- | --- |
 | L1-1 | 1 | 묶기 절차 실행 후 | `<APP>` 확인 | `<APP>/Contents/Info.plist`와 `<APP>/Contents/MacOS/<실행 파일>`이 있다 | `ls` |
 | L1-2 | 1 | L1-1 | `plutil -extract LSUIElement raw <APP>/Contents/Info.plist` | `true` | 명령 출력 |
-| L1-3 | 1 | L1-1 | `plutil -extract CFBundleIdentifier raw ...` | `com.hanseok.comm-tool` | 명령 출력 |
+| L1-3 | 1 | L1-1 | `plutil -extract CFBundleIdentifier raw ...` | `com.hanseok.pairdesk` | 명령 출력 |
 | L1-4 | 1 | 사용자가 만든 자체 서명 인증서로 서명 후 | `codesign --verify --strict --verbose=2 <APP>` | 종료 코드 0 | 명령 출력 |
-| L1-5 | 1 | L1-4 | `codesign -dvv <APP>` | `Signature=adhoc`가 없고, `Authority=`에 사용자가 만든 인증서 이름이 있으며 `Identifier=com.hanseok.comm-tool` | 명령 출력 |
-| L1-6 | 1 | L1-4 | `codesign -d -r- <APP>` | designated requirement에 `identifier "com.hanseok.comm-tool"`과 인증서 조건(`certificate leaf` 등)이 있고, `cdhash` 조건만으로 되어 있지 않다 | 명령 출력 |
+| L1-5 | 1 | L1-4 | `codesign -dvv <APP>` | `Signature=adhoc`가 없고, `Authority=`에 사용자가 만든 인증서 이름이 있으며 `Identifier=com.hanseok.pairdesk` | 명령 출력 |
+| L1-6 | 1 | L1-4 | `codesign -d -r- <APP>` | designated requirement에 `identifier "com.hanseok.pairdesk"`과 인증서 조건(`certificate leaf` 등)이 있고, `cdhash` 조건만으로 되어 있지 않다 | 명령 출력 |
 | L1-7 | 1 | L1-6 출력을 저장해 둠 | 소스에 주석 한 줄 같은 무해한 변경을 넣고 다시 빌드·묶기·서명(평가자는 임시 브랜치 또는 복사본에서 하고 원래 코드는 되돌린다) | `codesign -dvv`의 CDHash는 바뀌고, `codesign -d -r-` 출력은 이전과 글자 단위로 같다(다시 빌드해도 권한 유지의 근거) | `diff` |
 | L1-8 | 1 | L1-4 | `open <APP>` 후 5초 | 프로세스가 살아 있고, `lsappinfo info -only type <번들 ID>` 또는 Dock에 아이콘이 없음으로 UIElement 앱임을 확인, 로그에 error·fault 줄 없음 | 명령 출력 |
 | L1-9 | 1 | 저장소 루트 | `cargo tree`에서 `reqwest`, `ureq`, `hyper`, `curl`, `wry`, `webkit` 검색 | 0건(외부 전송·웹뷰 없음, app-safety) | 명령 출력 |
 | L1-10 | 1 | 전체 소스·설정 파일·묶음 스크립트 | 비밀번호·토큰·쿠키·인증서 개인키 경로나 값 검색(`password`, `token`, `cookie`, `.p12`) | 0건 | `grep -rni` |
-| L1-11 | 1 | 사용자가 로그 파일 끝에 시험용 더미 줄을 붙여 1.5 MB로 만든 상태(실제 기록 아님) | 전환 한 번 뒤 `stat -f %z ~/Library/Logs/comm-tool/comm-tool.log` | 1,048,576 바이트 이하이고, 방금 전환 기록이 파일 끝에 있다(R1 최근 1 MB만 유지) | 명령 출력 |
+| L1-11 | 1 | 사용자가 로그 파일 끝에 시험용 더미 줄을 붙여 1.5 MB로 만든 상태(실제 기록 아님) | 전환 한 번 뒤 `stat -f %z ~/Library/Logs/pairdesk/pairdesk.log` | 1,048,576 바이트 이하이고, 방금 전환 기록이 파일 끝에 있다(R1 최근 1 MB만 유지) | 명령 출력 |
 | L1-12 | 1 | 이 파일의 L3 시험을 모두 마친 뒤 | 로그 파일에서 Slack 채널 이름·뮤즈 대화 제목 등 사용자가 시험 중 화면에 띄운 창 제목 두세 개를 `grep` | 0건(R1, app-safety) | `grep` |
 
 ## Layer 3 — 권한 안내 흐름 (7절, 6.1절 1단계)
 
 | ID | Layer | Given | When | Then | 확인 방법 |
 | --- | --- | --- | --- | --- | --- |
-| L3-1 | 3 | 사용자가 `tccutil reset Accessibility com.hanseok.comm-tool`로 권한을 지운 뒤 `open <APP>` | 메뉴를 엶 | 아이콘에 느낌표, 메뉴에 "⚠ 손쉬운 사용 권한 필요…" 줄 | 사용자 확인 |
+| L3-1 | 3 | 사용자가 `tccutil reset Accessibility com.hanseok.pairdesk`로 권한을 지운 뒤 `open <APP>` | 메뉴를 엶 | 아이콘에 느낌표, 메뉴에 "⚠ 손쉬운 사용 권한 필요…" 줄 | 사용자 확인 |
 | L3-2 | 3 | L3-1 상태 | 단축키를 누름 | 어떤 창도 움직이지 않고(로그에 실제 영역 기록 없음), 시스템 권한 요청 창이 뜨지 않으며(요청 창은 메뉴 항목을 누를 때만), 메뉴의 ✓가 누르기 전 위치 그대로다(중단된 전환은 ✓를 옮기지 않음, R6) | 사용자 확인 + 로그 |
 | L3-3 | 3 | L3-1 상태 | "⚠ 손쉬운 사용 권한 필요…" 클릭 | 시스템 설정의 손쉬운 사용 화면이 열리고, 목록 항목 이름이 터미널이 아니라 이 앱이다 | 사용자 확인 |
 | L3-4 | 3 | L3-3에서 권한을 켬, 앱은 다시 켜지 않음 | 메뉴를 다시 엶 | 권한 경고 줄과 아이콘 느낌표가 없고(사용자 확인), 단축키를 누르면 로그에 두 창 실제 영역이 칸과 2 pt 안으로 기록된다 | 사용자 확인 + 로그 |

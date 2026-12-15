@@ -1,4 +1,4 @@
-# comm-tool
+# comm-tool (앱 이름: Pairdesk)
 
 Slack·Chrome·뮤즈·피클 Mac 앱 창을 MacBook 화면에 두 개씩 짝지어 단축키로 바꾸는 Rust 메뉴 막대 앱.
 작업 브리프: https://claude.ai/artifact/RMbxoTbYYRtZhcwxUQ9iG7 · 승인된 설계: `docs/superpowers/specs/2026-12-15-window-presets-design.md`
