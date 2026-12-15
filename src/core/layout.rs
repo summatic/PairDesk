@@ -20,6 +20,7 @@ pub fn cocoa_to_ax(r: Rect, primary_height: f64) -> Rect {
 }
 
 /// 배치 대상 영역(AX 좌표). 내장 화면이 있으면 그 화면, 없으면 주 화면의 visibleFrame (3판 6.2).
+#[cfg(test)]
 pub fn pick_target(screens: &[ScreenInfo]) -> Option<Rect> {
     pick_screens(screens, true).0.map(|i| usable_area(screens, i))
 }

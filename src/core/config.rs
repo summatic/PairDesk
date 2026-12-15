@@ -90,6 +90,7 @@ pub struct Tab {
 
 impl Config {
     /// 앱 이름(`slack` 등)의 macOS 번들 ID.
+    #[cfg(test)]
     pub fn bundle_id(&self, app: &str) -> Option<&str> {
         self.apps.get(app)?.macos.as_deref()
     }

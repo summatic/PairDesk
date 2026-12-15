@@ -12,6 +12,7 @@ pub struct CancelToken {
 
 impl CancelToken {
     /// 취소되지 않는 토큰(시험·단발 실행용).
+    #[cfg(test)]
     pub fn never() -> Self {
         CancelToken { generation: Arc::new(AtomicU64::new(0)), mine: 0 }
     }
@@ -57,12 +58,14 @@ impl<T> Mailbox<T> {
         }
     }
 
+    #[cfg(test)]
     pub fn try_take(&self) -> Option<(T, CancelToken)> {
         let request = self.slot.lock().unwrap_or_else(|e| e.into_inner()).take()?;
         Some((request, self.ticket()))
     }
 
     /// 기다리는 요청이 없는가.
+    #[cfg(test)]
     pub fn is_idle(&self) -> bool {
         self.slot.lock().unwrap_or_else(|e| e.into_inner()).is_none()
     }
