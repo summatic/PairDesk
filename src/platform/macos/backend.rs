@@ -10,6 +10,7 @@ use objc2_app_kit::{
 };
 use objc2_core_foundation::{CGPoint, CGSize};
 use objc2_foundation::NSString;
+use std::time::Duration;
 
 pub struct MacBackend;
 
@@ -22,15 +23,42 @@ fn to_backend(e: AxError) -> BackendError {
     }
 }
 
-/// 실행 중인 앱(매번 새로 조회).
+/// 실행 중인 앱(매번 새로 조회). 같은 번들이 여럿이면 pid가 가장 작은 것(호출마다 같은 앱을 고르도록).
 fn running(bundle: &str) -> Option<Retained<NSRunningApplication>> {
     NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(bundle))
         .iter()
-        .find(|a| !a.isTerminated())
+        .filter(|a| !a.isTerminated())
+        .min_by_key(|a| a.processIdentifier())
 }
 
-fn is_standard(w: &Ax) -> Result<bool, AxError> {
-    Ok(w.subrole()?.as_deref() == Some("AXStandardWindow"))
+/// 창 찾기에서 시간 초과만 앱 전체 오류(응답 없음)로 올리고, 그 밖의 오류는 "이 경로에는 창 없음"으로 본다.
+fn soft<T>(r: Result<T, AxError>) -> Result<Option<T>, BackendError> {
+    match r {
+        Ok(v) => Ok(Some(v)),
+        Err(AxError::NotResponding) => Err(BackendError::NotResponding),
+        Err(_) => Ok(None),
+    }
+}
+
+fn is_standard(w: &Ax) -> Result<bool, BackendError> {
+    Ok(soft(w.subrole())?.flatten().as_deref() == Some("AXStandardWindow"))
+}
+
+/// AXMainWindow → AXFocusedWindow → AXWindows 순서로 첫 일반 창(AXStandardWindow).
+fn standard_window(el: &Ax) -> Result<Option<Ax>, BackendError> {
+    for name in ["AXMainWindow", "AXFocusedWindow"] {
+        if let Some(w) = soft(el.element(name))?.flatten()
+            && is_standard(&w)?
+        {
+            return Ok(Some(w));
+        }
+    }
+    for w in soft(el.elements("AXWindows"))?.unwrap_or_default() {
+        if is_standard(&w)? {
+            return Ok(Some(w));
+        }
+    }
+    Ok(None)
 }
 
 impl WindowBackend for MacBackend {
@@ -54,33 +82,24 @@ impl WindowBackend for MacBackend {
 
     fn find_window(&self, app: &str) -> Result<Found<Ax>, BackendError> {
         let a = running(app).ok_or(BackendError::Gone)?;
-        // 숨긴 앱은 창 목록이 비어 보인다. 먼저 숨김을 풀고 찾는다(못 찾으면 apply가 250ms마다 다시 찾음).
-        if a.isHidden() {
+        let el = Ax::app(a.processIdentifier());
+        let mut found = standard_window(&el)?;
+        // 숨긴 앱의 창은 AXDialog로 보인다(실제 시험). 숨김을 풀고, 풀리는 동안(최대 300ms) 다시 찾는다.
+        // 바로 NoWindow를 돌려주면 apply가 "다시 열기"를 불러 창이 하나 더 생길 수 있다.
+        if found.is_none() && a.isHidden() {
             a.unhide();
-        }
-        let pid = a.processIdentifier();
-        let el = Ax::app(pid);
-        let mut pick = None;
-        for name in ["AXMainWindow", "AXFocusedWindow"] {
-            if let Some(w) = el.element(name).map_err(to_backend)?
-                && is_standard(&w).map_err(to_backend)?
-            {
-                pick = Some(w);
-                break;
-            }
-        }
-        if pick.is_none() {
-            for w in el.elements("AXWindows").map_err(to_backend)? {
-                if is_standard(&w).map_err(to_backend)? {
-                    pick = Some(w);
+            for _ in 0..6 {
+                std::thread::sleep(Duration::from_millis(50));
+                found = standard_window(&el)?;
+                if found.is_some() {
                     break;
                 }
             }
         }
-        let Some(w) = pick else {
+        let Some(w) = found else {
             return Ok(Found::NoWindow);
         };
-        if w.bool_attr("AXFullScreen").map_err(to_backend)? == Some(true) {
+        if soft(w.bool_attr("AXFullScreen"))?.flatten() == Some(true) {
             Ok(Found::FullScreen(w))
         } else {
             Ok(Found::Window(w))
@@ -118,7 +137,11 @@ impl WindowBackend for MacBackend {
         // 위치 → 크기 → 위치: 화면 끝에서 크기가 잘리지 않게 한다(3판 5.3).
         let p = CGPoint::new(r.x, r.y);
         w.set_position(p).map_err(to_backend)?;
-        w.set_size(CGSize::new(r.w, r.h)).map_err(to_backend)?;
+        // 크기를 못 바꾸는 창(고정 크기)은 위치만 옮기고 실제 영역을 돌려준다(넘침 판정은 apply가 한다).
+        match w.set_size(CGSize::new(r.w, r.h)) {
+            Ok(()) | Err(AxError::NoValue) => {}
+            Err(e) => return Err(to_backend(e)),
+        }
         w.set_position(p).map_err(to_backend)?;
         self.frame(w)
     }
@@ -131,11 +154,8 @@ impl WindowBackend for MacBackend {
     fn focus(&self, app: &str, w: &Ax) -> Result<(), BackendError> {
         w.raise().map_err(to_backend)?;
         let a = running(app).ok_or(BackendError::Gone)?;
-        // Q9: 단축키 직후 작업 스레드에서 부르면 받아들여진다.
-        if a.activateWithOptions(NSApplicationActivationOptions::empty()) {
-            Ok(())
-        } else {
-            Err(BackendError::NotResponding)
-        }
+        // Q9: 단축키 직후 작업 스레드에서 부르면 받아들여진다. 거절(false)돼도 창은 이미 놓였으므로 경고하지 않는다.
+        let _ = a.activateWithOptions(NSApplicationActivationOptions::empty());
+        Ok(())
     }
 }
