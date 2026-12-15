@@ -246,7 +246,7 @@ mod tests {
 
     #[test] // L2-C5
     fn split_bounds_are_inclusive() {
-        let l = parse(&tweak(3, "split", "0.8").replace("split = 0.5", "split = 0.2"), hk);
+        let l = parse(&tweak(3, "split", "0.8").replace("split = 0.5\n", "split = 0.2\n"), hk);
         assert!(l.errors.is_empty(), "{:?}", l.errors);
         assert_eq!(l.config.presets.len(), 3);
     }

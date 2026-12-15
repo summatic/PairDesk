@@ -165,7 +165,7 @@ mod tests {
         let items = menu_model(&s);
         assert!(matches!(items[1], MenuItemSpec::Preset { checked: true, .. }));
         assert!(matches!(items[0], MenuItemSpec::Preset { checked: false, .. }));
-        assert_eq!(warning_lines(&items), ["⚠ 피클: 창을 찾지 못함 — 다른 데스크탑이나 전체 화면에 있을 수 있음"]);
+        assert_eq!(warning_lines(&items), ["⚠ 피클: 창을 찾지 못함 — 다른 데스크탑에 있을 수 있음"]);
         assert!(s.alert());
     }
 

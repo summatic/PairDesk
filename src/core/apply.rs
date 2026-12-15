@@ -6,14 +6,14 @@ pub use super::requests::CancelToken;
 use std::collections::HashMap;
 use std::time::Duration;
 
-/// 실행한 앱의 창을 확인하는 간격과 최대 대기 시간 (R3).
+/// 창이 준비되기를(실행·다시 열기·전체 화면 해제) 확인하는 간격과 두 앱 합친 최대 대기 시간 (R3·R4).
 pub const POLL: Duration = Duration::from_millis(250);
 pub const WAIT_MAX: Duration = Duration::from_secs(10);
 
 pub enum Found<W> {
     Window(W),
     NoWindow,
-    FullScreen,
+    FullScreen(W),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -30,10 +30,13 @@ pub enum BackendError {
 pub trait WindowBackend {
     type W: Clone;
     fn is_running(&self, app: &str) -> bool;
+    /// 꺼진 앱은 실행하고, 실행 중인데 창이 없는 앱은 새 창을 연다(다시 열기). 앞으로 가져오기는 요청하지 않는다.
     fn launch(&self, app: &str) -> Result<(), BackendError>;
     fn find_window(&self, app: &str) -> Result<Found<Self::W>, BackendError>;
     /// 앱 숨김과 창 최소화를 푼다.
     fn prepare(&self, app: &str, w: &Self::W) -> Result<(), BackendError>;
+    /// 전체 화면 해제를 요청한다. 끝났는지는 `find_window`로 확인한다.
+    fn exit_full_screen(&self, w: &Self::W) -> Result<(), BackendError>;
     fn frame(&self, w: &Self::W) -> Result<Rect, BackendError>;
     /// 영역을 바꾸고 실제로 적용된 영역을 돌려준다.
     fn set_frame(&self, w: &Self::W, r: Rect) -> Result<Rect, BackendError>;
@@ -92,8 +95,8 @@ impl Warning {
         match self {
             Self::NotInstalled(_) => "설치되지 않음",
             Self::NoWindowAfterLaunch(_) => "실행 후 10초 안에 창이 나타나지 않음",
-            Self::NoWindow(_) => "창을 찾지 못함 — 다른 데스크탑이나 전체 화면에 있을 수 있음",
-            Self::FullScreen(_) => "전체 화면이라 옮기지 않음",
+            Self::NoWindow(_) => "창을 찾지 못함 — 다른 데스크탑에 있을 수 있음",
+            Self::FullScreen(_) => "전체 화면을 풀지 못함",
             Self::NotResponding(_) => "응답 없음",
             Self::Overflow(_) => "칸보다 넓음(최소 너비) — 짝 창을 줄여 맞춤",
         }
@@ -197,62 +200,68 @@ impl Applier {
             log: log_entries(&apps, fit, pair),
         };
 
+        if cancel.is_cancelled() {
+            return finish(&pair, &fit, true);
+        }
+
         // 1. 꺼진 앱 실행
-        let mut waiting = [false; 2];
+        let mut wait: [Wait; 2] = Default::default();
         for (i, app) in apps.iter().enumerate() {
             if !b.is_running(app) {
                 match b.launch(app) {
-                    Ok(()) => waiting[i] = true,
+                    Ok(()) => wait[i].launched = true,
                     Err(e) => pair.fail(i, to_warning(&e, app)),
                 }
             }
         }
 
-        // 2. 실행한 앱의 창이 생길 때까지 함께 기다린다(합쳐서 최대 10초, R3·R4). 대기 중에 취소를 확인한다(R8).
-        if waiting.contains(&true) {
-            let start = clock.now();
-            loop {
-                for (i, app) in apps.iter().enumerate() {
-                    if waiting[i] && matches!(b.find_window(app), Ok(Found::Window(_) | Found::FullScreen)) {
-                        waiting[i] = false;
-                    }
-                }
-                if !waiting.contains(&true) || clock.now().saturating_sub(start) >= WAIT_MAX {
-                    break;
-                }
-                if cancel.is_cancelled() {
-                    return finish(&pair, &fit, true);
-                }
-                clock.sleep(POLL);
-                if cancel.is_cancelled() {
-                    return finish(&pair, &fit, true);
-                }
-            }
+        // 2·3. 두 앱의 창을 함께 기다리며, 준비된 창은 바로 배치한다(합쳐서 최대 10초, R3·R4).
+        //      그사이 전체 화면은 풀고, 실행 중인데 창이 없는 앱은 다시 연다(사용자 결정 2026-12-15).
+        //      앱 사이와 대기 중에 취소를 확인한다(R8).
+        let start = clock.now();
+        let mut done = [pair.skipped[0].is_some(), pair.skipped[1].is_some()];
+        while done.contains(&false) {
             for (i, app) in apps.iter().enumerate() {
-                if waiting[i] {
-                    pair.fail(i, Warning::NoWindowAfterLaunch(app.to_string()));
+                if done[i] || clock.now().saturating_sub(start) >= WAIT_MAX {
+                    continue;
+                }
+                match wait[i].poll(b, app) {
+                    Poll::Waiting => continue,
+                    Poll::Ready(w) => match place(b, app, w, slot(&fit, i)) {
+                        Ok(p) => pair.placed[i] = Some(p),
+                        Err(w) => pair.fail(i, w),
+                    },
+                    Poll::Skip(w) => pair.fail(i, w),
+                }
+                done[i] = true;
+                if cancel.is_cancelled() {
+                    return finish(&pair, &fit, true);
                 }
             }
-        }
-
-        // 3. 앱 하나씩 찾아서 배치. 앱 사이에서 취소를 확인한다(R8).
-        for (i, app) in apps.iter().enumerate() {
-            if pair.skipped[i].is_none() {
-                match place(b, app, slot(&fit, i)) {
-                    Ok(p) => pair.placed[i] = Some(p),
-                    Err(w) => pair.fail(i, w),
-                }
+            if !done.contains(&false) || clock.now().saturating_sub(start) >= WAIT_MAX {
+                break;
             }
             if cancel.is_cancelled() {
                 return finish(&pair, &fit, true);
+            }
+            clock.sleep(POLL);
+            if cancel.is_cancelled() {
+                return finish(&pair, &fit, true);
+            }
+        }
+        for (i, app) in apps.iter().enumerate() {
+            if !done[i] {
+                pair.fail(i, wait[i].timed_out(app));
             }
         }
 
         // 4. 칸보다 넓은 창의 최소 너비를 기억하고, 다시 계산해 영역이 바뀐 창만 다시 설정한다(6.1 6단계).
         let mut learned = false;
         for (i, app) in apps.iter().enumerate() {
+            // 화면 영역보다 넓은 값은 최소 너비가 아니다(창이 바뀌었거나 전체 화면이 됨) — 기억하지 않는다.
             if let Some(p) = &pair.placed[i]
                 && p.actual.w > p.target.w + TOLERANCE
+                && p.actual.w <= job.area.w
             {
                 self.min_widths.insert(app.to_string(), p.actual.w);
                 learned = true;
@@ -295,13 +304,78 @@ impl Applier {
     }
 }
 
-/// 창 하나를 찾아 숨김·최소화를 풀고, 2 pt 넘게 다르면 목표 영역으로 옮긴다.
-fn place<B: WindowBackend>(b: &B, app: &str, target: Rect) -> Result<Placed<B::W>, Warning> {
-    let w = match b.find_window(app).map_err(|e| to_warning(&e, app))? {
-        Found::Window(w) => w,
-        Found::NoWindow => return Err(Warning::NoWindow(app.into())),
-        Found::FullScreen => return Err(Warning::FullScreen(app.into())),
-    };
+/// 창을 한 번 확인한 결과.
+enum Poll<W> {
+    /// 일반 창을 찾았다. 바로 배치한다.
+    Ready(W),
+    /// 실행·다시 열기·전체 화면 해제가 끝나기를 기다린다.
+    Waiting,
+    /// 이 앱은 건너뛴다.
+    Skip(Warning),
+}
+
+/// 창이 준비되기를 기다리는 앱 하나의 상태. 실행·다시 열기·전체 화면 해제는 앱마다 한 번만 요청한다.
+#[derive(Clone, Default)]
+struct Wait {
+    /// 꺼져 있어서 실행했다.
+    launched: bool,
+    /// 실행 중인데 창이 없어서 다시 열었다.
+    reopened: bool,
+    /// 전체 화면 해제를 요청했다.
+    unfull: bool,
+    /// 막 실행한 앱에서 마지막으로 난 오류(기다리는 동안 참는다).
+    last_err: Option<BackendError>,
+}
+
+impl Wait {
+    fn poll<B: WindowBackend>(&mut self, b: &B, app: &str) -> Poll<B::W> {
+        match b.find_window(app) {
+            Ok(Found::Window(w)) => Poll::Ready(w),
+            Ok(Found::FullScreen(w)) => {
+                if !self.unfull {
+                    self.unfull = true;
+                    if let Err(e) = b.exit_full_screen(&w) {
+                        return Poll::Skip(to_warning(&e, app));
+                    }
+                }
+                Poll::Waiting
+            }
+            // 해제하는 동안 창이 잠깐 안 잡힐 수 있다. 그때 다시 열면 창이 하나 더 생기므로 기다리기만 한다.
+            Ok(Found::NoWindow) if self.launched || self.reopened || self.unfull => Poll::Waiting,
+            Ok(Found::NoWindow) => {
+                self.reopened = true;
+                match b.launch(app) {
+                    Ok(()) => Poll::Waiting,
+                    // 실행 중인 앱이라 "설치되지 않음"은 맞지 않는다.
+                    Err(BackendError::LaunchFailed) => Poll::Skip(Warning::NoWindow(app.into())),
+                    Err(e) => Poll::Skip(to_warning(&e, app)),
+                }
+            }
+            // 막 실행한 앱은 손쉬운 사용 요소가 아직 준비되지 않았을 수 있어 계속 기다린다.
+            Err(e) if self.launched => {
+                self.last_err = Some(e);
+                Poll::Waiting
+            }
+            Err(e) => Poll::Skip(to_warning(&e, app)),
+        }
+    }
+
+    /// 10초 안에 창이 준비되지 않았을 때의 경고.
+    fn timed_out(&self, app: &str) -> Warning {
+        if self.unfull {
+            Warning::FullScreen(app.into())
+        } else if let Some(e) = &self.last_err {
+            to_warning(e, app)
+        } else if self.launched {
+            Warning::NoWindowAfterLaunch(app.into())
+        } else {
+            Warning::NoWindow(app.into())
+        }
+    }
+}
+
+/// 찾은 창의 숨김·최소화를 풀고, 2 pt 넘게 다르면 목표 영역으로 옮긴다.
+fn place<B: WindowBackend>(b: &B, app: &str, w: B::W, target: Rect) -> Result<Placed<B::W>, Warning> {
     b.prepare(app, &w).map_err(|e| to_warning(&e, app))?;
     let current = b.frame(&w).map_err(|e| to_warning(&e, app))?;
     let actual = if within_tolerance(current, target) {
@@ -341,7 +415,6 @@ fn log_entries<W>(apps: &[&str; 2], fit: &Fit, pair: &Pair<W>) -> Vec<LogEntry> 
         })
         .collect()
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -385,7 +458,11 @@ mod tests {
     #[derive(Clone, Copy, PartialEq)]
     enum Kind {
         Window,
+        /// 다른 데스크탑 등: 다시 열어도 창이 잡히지 않는다.
         NoWindow,
+        /// 실행 중이지만 창이 닫혀 있다. launch(다시 열기) 뒤 appear_after가 지나면 창이 생긴다.
+        Closed,
+        /// 전체 화면. exit_full_screen 뒤 unfull_after가 지나면 일반 창이 된다.
         FullScreen,
     }
     #[derive(Clone)]
@@ -399,10 +476,21 @@ mod tests {
         frame: Rect,
         min_w: Option<f64>,
         fail: Option<(&'static str, BackendError)>,
+        /// 전체 화면 해제에 걸리는 시간. None이면 끝내 풀리지 않는다.
+        unfull_after: Option<Duration>,
+        unfull_at: Option<Duration>,
+        /// 해제를 요청한 뒤 끝날 때까지 창이 잠깐 안 잡힌다(NoWindow).
+        gap_while_unfull: bool,
+        /// Closed 앱을 다시 열었을 때 생기는 창의 상태.
+        opens_as: Kind,
+        /// `fail`을 이 시각까지만 낸다. None이면 계속.
+        fail_until: Option<Duration>,
+        /// find_window 한 번에 걸리는 시간(AX 시간 초과 흉내).
+        find_cost: Duration,
     }
     impl Default for Sim {
         fn default() -> Self {
-            Sim { running: true, installed: true, appear_after: Some(ms(0)), appears_at: ms(0), kind: Kind::Window, frame: OFF, min_w: None, fail: None }
+            Sim { running: true, installed: true, appear_after: Some(ms(0)), appears_at: ms(0), kind: Kind::Window, frame: OFF, min_w: None, fail: None, unfull_after: Some(ms(400)), unfull_at: None, gap_while_unfull: false, opens_as: Kind::Window, fail_until: None, find_cost: ms(0) }
         }
     }
     #[derive(Clone, Debug, PartialEq)]
@@ -430,8 +518,9 @@ mod tests {
         }
         fn log(&self, m: &'static str, app: &str, arg: Option<Rect>) -> Option<BackendError> {
             self.calls.borrow_mut().push(Call { m, app: app.into(), arg, t: self.clock.now() });
-            match &self.apps.borrow()[app].fail {
-                Some((fm, e)) if *fm == m => Some(e.clone()),
+            let s = &self.apps.borrow()[app];
+            match &s.fail {
+                Some((fm, e)) if *fm == m && s.fail_until.is_none_or(|t| self.clock.now() < t) => Some(e.clone()),
                 _ => None,
             }
         }
@@ -467,24 +556,41 @@ mod tests {
             }
             s.running = true;
             s.appears_at = s.appear_after.map_or(Duration::MAX, |d| now + d);
+            if s.kind == Kind::Closed {
+                s.kind = s.opens_as;
+            }
             Ok(())
         }
         fn find_window(&self, app: &str) -> Result<Found<String>, BackendError> {
-            if let Some(e) = self.log("find_window", app, None) {
+            let err = self.log("find_window", app, None);
+            let s = self.apps.borrow()[app].clone();
+            self.clock.now.set(self.clock.now() + s.find_cost);
+            if let Some(e) = err {
                 return Err(e);
             }
-            let s = self.apps.borrow()[app].clone();
             if !s.running || self.clock.now() < s.appears_at {
                 return Ok(Found::NoWindow);
             }
             Ok(match s.kind {
                 Kind::Window => Found::Window(app.to_string()),
-                Kind::NoWindow => Found::NoWindow,
-                Kind::FullScreen => Found::FullScreen,
+                Kind::NoWindow | Kind::Closed => Found::NoWindow,
+                Kind::FullScreen if s.unfull_at.is_some_and(|t| self.clock.now() >= t) => Found::Window(app.to_string()),
+                Kind::FullScreen if s.unfull_at.is_some() && s.gap_while_unfull => Found::NoWindow,
+                Kind::FullScreen => Found::FullScreen(app.to_string()),
             })
         }
         fn prepare(&self, app: &str, _w: &String) -> Result<(), BackendError> {
             self.log("prepare", app, None).map_or(Ok(()), Err)
+        }
+        fn exit_full_screen(&self, w: &String) -> Result<(), BackendError> {
+            if let Some(e) = self.log("exit_full_screen", w, None) {
+                return Err(e);
+            }
+            let now = self.clock.now();
+            let mut apps = self.apps.borrow_mut();
+            let s = apps.get_mut(w).unwrap();
+            s.unfull_at = s.unfull_after.map(|d| now + d);
+            Ok(())
         }
         fn frame(&self, w: &String) -> Result<Rect, BackendError> {
             if let Some(e) = self.log("frame", w, None) {
@@ -543,6 +649,7 @@ mod tests {
             let p = m.iter().position(|x| *x == "prepare").unwrap();
             let s = m.iter().position(|x| *x == "set_frame").unwrap();
             assert!(p < s && f.count("prepare", app) == 1, "{app}: {m:?}");
+            assert_eq!(f.count("find_window", app), 1, "{app}: 찾은 창을 그대로 배치");
         }
         assert!(o.warnings.is_empty() && !o.cancelled);
     }
@@ -581,26 +688,219 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(1));
     }
 
-    #[test] // L2-A4
-    fn a4_no_window_warns_and_skips() {
+    #[test] // L2-A4: 다시 열어도 창이 잡히지 않으면(다른 데스크탑) 10초 뒤 그 앱만 건너뛴다
+    fn a4_no_window_reopens_once_then_warns_and_skips() {
         let f = Fake::new().with("slack", |s| s.kind = Kind::NoWindow);
         let o = run(&f, &mut Applier::new(), 1);
+        assert_eq!(f.count("launch", "slack"), 1, "다시 열기는 한 번만");
         for m in ["prepare", "set_frame", "raise", "focus"] {
             assert_eq!(f.count(m, "slack"), 0, "{m}");
         }
+        assert!(f.clock.now() <= Duration::from_secs(10));
         assert_eq!(o.warnings, [Warning::NoWindow("slack".into())]);
-        assert_eq!(o.warnings[0].message(), "창을 찾지 못함 — 다른 데스크탑이나 전체 화면에 있을 수 있음");
+        assert_eq!(o.warnings[0].message(), "창을 찾지 못함 — 다른 데스크탑에 있을 수 있음");
         assert_eq!(f.set_frames("pickle").len(), 1);
     }
 
-    #[test] // L2-A5
-    fn a5_fullscreen_untouched() {
+    #[test] // 사용자 결정 2026-12-15: 실행 중인데 창이 없는 앱은 다시 열어 새 창을 배치한다
+    fn closed_window_is_reopened_then_placed() {
+        let f = Fake::new().with("chrome", |s| {
+            s.kind = Kind::Closed;
+            s.appear_after = Some(ms(266));
+        });
+        let o = run(&f, &mut Applier::new(), 3);
+        assert_eq!(f.count("launch", "chrome"), 1);
+        let launch_at = f.calls().iter().position(|c| c.m == "launch").unwrap();
+        let set_at = f.calls().iter().position(|c| c.m == "set_frame" && c.app == "chrome").unwrap();
+        assert!(launch_at < set_at);
+        assert_eq!(f.set_frames("chrome"), [r(3981., 530., 811., 849.)]);
+        assert!(f.clock.sleeps.borrow().iter().all(|d| *d == ms(250)));
+        assert_eq!(f.count("focus", "muse"), 1);
+        assert!(o.warnings.is_empty(), "{:?}", o.warnings);
+    }
+
+    #[test] // L2-A5, 사용자 결정 2026-12-15: 전체 화면은 풀고 배치한다
+    fn a5_fullscreen_is_exited_then_placed() {
         let f = Fake::new().with("slack", |s| s.kind = Kind::FullScreen);
         let o = run(&f, &mut Applier::new(), 1);
+        assert_eq!(f.count("exit_full_screen", "slack"), 1);
+        assert_eq!(f.count("launch", "slack"), 0, "전체 화면 앱은 다시 열지 않는다");
+        let set = f.calls().into_iter().find(|c| c.m == "set_frame" && c.app == "slack").expect("slack 배치");
+        assert!(set.t >= ms(400), "해제가 끝난 뒤 배치: {:?}", set.t);
+        assert_eq!(set.arg, Some(r(3440., 530., 703., 849.)));
+        assert_eq!(f.count("focus", "slack"), 1);
+        assert!(o.warnings.is_empty(), "{:?}", o.warnings);
+    }
+
+    #[test] // 전체 화면이 끝내 풀리지 않으면 10초 안에 그 앱만 건너뛴다
+    fn fullscreen_that_never_exits_warns() {
+        let f = Fake::new().with("slack", |s| {
+            s.kind = Kind::FullScreen;
+            s.unfull_after = None;
+        });
+        let o = run(&f, &mut Applier::new(), 1);
+        assert_eq!(f.count("exit_full_screen", "slack"), 1, "해제 요청은 한 번만");
+        assert_eq!(f.count("launch", "slack"), 0);
         for m in ["prepare", "set_frame", "raise", "focus"] {
             assert_eq!(f.count(m, "slack"), 0, "{m}");
         }
+        assert!(f.clock.now() <= Duration::from_secs(10));
         assert_eq!(o.warnings, [Warning::FullScreen("slack".into())]);
+        assert_eq!(o.warnings[0].message(), "전체 화면을 풀지 못함");
+        assert_eq!(f.set_frames("pickle").len(), 1);
+    }
+
+    #[test] // 실행한 앱이 전체 화면으로 뜨면 그것도 풀고 배치한다
+    fn launched_app_opening_fullscreen_is_exited() {
+        let f = Fake::new().with("pickle", |s| {
+            s.running = false;
+            s.appear_after = Some(ms(500));
+            s.kind = Kind::FullScreen;
+        });
+        let o = run(&f, &mut Applier::new(), 1);
+        assert_eq!((f.count("launch", "pickle"), f.count("exit_full_screen", "pickle")), (1, 1));
+        assert_eq!(f.set_frames("pickle"), [r(4143., 530., 649., 849.)]);
+        assert!(o.warnings.is_empty(), "{:?}", o.warnings);
+    }
+
+    #[test] // 리뷰 I1: 해제하는 동안 창이 잠깐 안 잡혀도 다시 열지 않는다(창이 늘어나지 않게)
+    fn no_reopen_while_exiting_fullscreen() {
+        let f = Fake::new().with("chrome", |s| {
+            s.kind = Kind::FullScreen;
+            s.gap_while_unfull = true;
+        });
+        let o = run(&f, &mut Applier::new(), 3);
+        assert_eq!(f.count("launch", "chrome"), 0);
+        assert_eq!(f.set_frames("chrome").len(), 1);
+        assert!(o.warnings.is_empty(), "{:?}", o.warnings);
+    }
+
+    #[test] // 다시 연 창이 전체 화면으로 뜨면 그것도 푼다
+    fn reopened_window_in_fullscreen_is_exited() {
+        let f = Fake::new().with("chrome", |s| {
+            s.kind = Kind::Closed;
+            s.opens_as = Kind::FullScreen;
+        });
+        let o = run(&f, &mut Applier::new(), 3);
+        assert_eq!((f.count("launch", "chrome"), f.count("exit_full_screen", "chrome")), (1, 1));
+        assert_eq!(f.set_frames("chrome").len(), 1);
+        assert!(o.warnings.is_empty(), "{:?}", o.warnings);
+    }
+
+    #[test] // 리뷰 I2·Minor 1: 먼저 준비된 창은 다른 앱을 기다리지 않고 바로 배치한다
+    fn ready_window_is_placed_without_waiting_for_partner() {
+        let f = Fake::new().with("pickle", |s| {
+            s.running = false;
+            s.appear_after = Some(ms(8000));
+        });
+        run(&f, &mut Applier::new(), 1);
+        let slack = f.calls().into_iter().find(|c| c.m == "set_frame" && c.app == "slack").unwrap();
+        assert_eq!(slack.t, ms(0));
+        assert_eq!(f.set_frames("pickle").len(), 1);
+    }
+
+    #[test] // 리뷰 I2: 화면 영역보다 넓은 실제 크기는 최소 너비로 기억하지 않는다
+    fn wider_than_area_is_not_remembered() {
+        let f = Fake::new().with("muse", |s| s.min_w = Some(2000.));
+        let mut st = Applier::new();
+        run(&f, &mut st, 3);
+        f.clear();
+        f.apps.borrow_mut().get_mut("muse").unwrap().min_w = None;
+        f.apps.borrow_mut().get_mut("muse").unwrap().frame = OFF;
+        run(&f, &mut st, 3);
+        assert_eq!(f.set_frames("muse"), [r(3440., 530., 541., 849.)]);
+    }
+
+    #[test] // 리뷰 I3: 막 실행한 앱이 잠시 응답하지 않아도 기다렸다가 배치한다
+    fn launched_app_error_then_recovers() {
+        let f = Fake::new().with("pickle", |s| {
+            s.running = false;
+            s.fail = Some(("find_window", BackendError::NotResponding));
+            s.fail_until = Some(ms(600));
+        });
+        let o = run(&f, &mut Applier::new(), 1);
+        assert_eq!(f.set_frames("pickle").len(), 1);
+        assert!(o.warnings.is_empty(), "{:?}", o.warnings);
+    }
+
+    #[test] // 리뷰 I3: 응답 없는 앱 호출이 오래 걸려도 대기는 10초(+진행 중 호출 하나) 안에 끝나고 경고는 마지막 오류
+    fn slow_not_responding_launched_app_respects_cap() {
+        let f = Fake::new().with("pickle", |s| {
+            s.running = false;
+            s.fail = Some(("find_window", BackendError::NotResponding));
+            s.find_cost = ms(1000);
+        });
+        let o = run(&f, &mut Applier::new(), 1);
+        assert!(f.clock.now() <= WAIT_MAX + ms(1000), "{:?}", f.clock.now());
+        assert_eq!(o.warnings, [Warning::NotResponding("pickle".into())]);
+    }
+
+    #[test] // Minor 3: 실행 중인 앱을 다시 열지 못하면 "설치되지 않음"이 아니라 창을 찾지 못함
+    fn reopen_failure_is_no_window() {
+        let f = Fake::new().with("chrome", |s| {
+            s.kind = Kind::Closed;
+            s.installed = false; // 가짜 launch는 이때 LaunchFailed를 낸다
+        });
+        let o = run(&f, &mut Applier::new(), 3);
+        assert_eq!(o.warnings, [Warning::NoWindow("chrome".into())]);
+    }
+
+    #[test] // 혼합 시간 초과: 해제 실패와 다른 데스크탑이 함께 10초 안에 끝나고 경고는 앱별로
+    fn mixed_timeouts_end_within_10s() {
+        let f = Fake::new()
+            .with("slack", |s| {
+                s.kind = Kind::FullScreen;
+                s.unfull_after = None;
+            })
+            .with("pickle", |s| s.kind = Kind::NoWindow);
+        let o = run(&f, &mut Applier::new(), 1);
+        assert!(f.clock.now() <= WAIT_MAX);
+        assert_eq!(o.warnings, [Warning::FullScreen("slack".into()), Warning::NoWindow("pickle".into())]);
+    }
+
+    #[test] // R8: 해제를 기다리는 중 취소되면 배치하지 않고 더 요청하지 않는다
+    fn cancel_while_exiting_fullscreen() {
+        let f = Fake::new().with("slack", |s| s.kind = Kind::FullScreen).with("pickle", |s| s.kind = Kind::Closed);
+        let mail = Rc::new(Mailbox::new());
+        mail.submit(job(1));
+        let (a, tok) = mail.try_take().unwrap();
+        let m2 = mail.clone();
+        *f.clock.on_sleep.borrow_mut() = Some(Box::new(move || {
+            if m2.is_idle() {
+                m2.submit(job(2));
+            }
+        }));
+        let o = Applier::new().apply(&f, f.clock.as_ref(), &tok, &a);
+        assert!(o.cancelled);
+        assert_eq!(f.count("exit_full_screen", "slack"), 1);
+        assert_eq!(f.total("set_frame") + f.total("raise") + f.total("focus"), 0);
+        assert_eq!(f.count("launch", "pickle"), 1, "취소 전에 한 번만");
+    }
+
+    #[test] // Minor 2: 이미 취소된 요청은 앱을 실행하지 않는다
+    fn already_cancelled_does_nothing() {
+        let f = Fake::new().with("pickle", |s| s.running = false);
+        let mail = Mailbox::new();
+        mail.submit(job(1));
+        let (a, tok) = mail.try_take().unwrap();
+        mail.submit(job(2));
+        let o = Applier::new().apply(&f, f.clock.as_ref(), &tok, &a);
+        assert!(o.cancelled);
+        assert_eq!(f.total("launch"), 0);
+    }
+
+    #[test] // 전체 화면 해제 요청이 실패하면 그 앱만 건너뛴다(R4)
+    fn exit_full_screen_error_skips_app() {
+        let f = Fake::new().with("slack", |s| {
+            s.kind = Kind::FullScreen;
+            s.fail = Some(("exit_full_screen", BackendError::NotResponding));
+        });
+        let o = run(&f, &mut Applier::new(), 1);
+        assert_eq!(o.warnings, [Warning::NotResponding("slack".into())]);
+        assert_eq!(f.clock.now(), ms(0), "기다리지 않는다");
+        for m in ["launch", "prepare", "set_frame", "raise", "focus"] {
+            assert_eq!(f.count(m, "slack"), 0, "{m}");
+        }
         assert_eq!(f.set_frames("pickle").len(), 1);
     }
 

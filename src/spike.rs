@@ -261,6 +261,14 @@ fn q12(bundle: &str) {
         let app = apps.iter().next();
         let unhide = app.as_ref().map(|a| a.unhide());
         let act = app.as_ref().map(|a| a.activateWithOptions(NSApplicationActivationOptions::empty()));
+        // 실행·다시 열기 호출도 작업 스레드에서 컴파일되는지(MainThreadMarker 요구 없음) 확인한다. 실제로 부르지는 않는다.
+        if std::hint::black_box(false)
+            && let Some(url) = &url
+        {
+            let config = objc2_app_kit::NSWorkspaceOpenConfiguration::configuration();
+            config.setActivates(false);
+            ws.openApplicationAtURL_configuration_completionHandler(url, &config, None);
+        }
         format!("작업 스레드: url={} unhide={unhide:?} activate={act:?} 앞 앱={}", url.is_some(), fmt(frontmost_pid()))
     });
     log(&h.join().unwrap_or_else(|_| "작업 스레드 패닉".into()));
