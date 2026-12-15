@@ -2,7 +2,7 @@
 
 use crate::core::apply::Screen;
 use crate::core::config::{AppIds, Tab};
-use crate::core::tree::{Node, Path, accordions};
+use crate::core::tree::{self, Node, Path, accordions};
 use std::collections::{BTreeMap, HashMap};
 
 /// (탭 번호, 화면, accordion 경로) → 기억한 앞 앱 키.
@@ -37,15 +37,19 @@ impl Fronts {
     }
 
     /// 이번 전환의 accordion별 앞 앱 번호(0|1)와 최종 포커스 앱(3.3 규칙 1~3).
+    /// `placed`는 이번에 놓이는 화면(외장 모니터가 없어 건너뛴 트리는 빼고, 4.1).
     /// 포커스 앱이 칸에 있어 앞이 되면 기억도 그 앱으로 맞춘다(검토 M1).
+    /// 메인 스레드에서 전환 요청을 만들 때 부른다(`Fronts`는 동기화하지 않음).
     pub fn resolve(
         &mut self,
         tab_index: usize,
         tab: &Tab,
+        placed: &[Screen],
     ) -> (HashMap<(Screen, Path), usize>, String) {
         let mut fronts = HashMap::new();
         let mut focus = tab.focus.clone();
-        for (screen, root) in trees(tab) {
+        // 한 탭에 같은 앱은 한 번뿐이라(설정 검증) 포커스 앱은 칸 하나에만 있고, 아래에서 많아야 한 번 바뀐다.
+        for (screen, root) in trees(tab).filter(|(s, _)| placed.contains(s)) {
             for (path, pair) in accordions(root) {
                 let key = (tab_index, screen, path.clone());
                 let focus_in = pair.iter().position(|a| *a == tab.focus);
@@ -80,6 +84,21 @@ impl Fronts {
     }
 }
 
+/// 앞으로 가져오기 순서(`tree::raise_order`). `roots`는 전환 요청의 화면 순서 그대로(화면, 트리)이고,
+/// 트리 순서 번호가 아니라 화면 종류로 `resolve`의 앞 앱을 찾는다(건너뛴 화면이 있으면 번호가 밀림).
+pub fn raise_order(
+    roots: &[(Screen, &Node)],
+    fronts: &HashMap<(Screen, Path), usize>,
+    focus: &str,
+) -> Vec<String> {
+    let trees: Vec<&Node> = roots.iter().map(|(_, n)| *n).collect();
+    tree::raise_order(
+        &trees,
+        &|si, p| fronts.get(&(roots[si].0, p.clone())).copied().unwrap_or(0),
+        focus,
+    )
+}
+
 /// 맨 앞 앱 번들 ID → 설정의 앱 키. 설정에 없는 앱(Pairdesk 자신 포함)은 없음(기억하지 않음).
 pub fn app_key(apps: &BTreeMap<String, AppIds>, bundle: &str) -> Option<String> {
     apps.iter()
@@ -108,11 +127,12 @@ mod tests {
         assert!(l.errors.is_empty(), "{:?}", l.errors);
         l.config
     }
+    const BOTH: [Screen; 2] = [Screen::Builtin, Screen::External];
     fn tab(c: &Config, i: usize) -> (usize, &Tab) {
         (i, &c.tabs[i])
     }
     fn front_of(f: &mut Fronts, c: &Config, i: usize) -> (usize, String) {
-        let (fronts, focus) = f.resolve(i, &c.tabs[i]);
+        let (fronts, focus) = f.resolve(i, &c.tabs[i], &BOTH);
         assert_eq!(fronts.len(), 1);
         (fronts[&(Screen::Builtin, vec![0])], focus)
     }
@@ -210,7 +230,7 @@ mod tests {
         let c = parse(&text, |_| true).config;
         let mut f = Fronts::default();
         f.remember(Some((0, &c.tabs[0])), Some("slack"));
-        let (fronts, focus) = f.resolve(0, &c.tabs[0]);
+        let (fronts, focus) = f.resolve(0, &c.tabs[0], &BOTH);
         assert_eq!(fronts.get(&(Screen::External, vec![])), Some(&1));
         assert_eq!(focus, "chrome");
     }
@@ -224,5 +244,63 @@ mod tests {
         );
         assert_eq!(app_key(&c.apps, "com.apple.TextEdit"), None);
         assert_eq!(app_key(&c.apps, "com.hanseok.pairdesk"), None);
+    }
+
+    fn ext_tab(focus: &str) -> Config {
+        let text = format!(
+            "{APPS}[[tabs]]\nname = \"e\"\nhotkey = \"Ctrl+Alt+Digit7\"\nfocus = \"{focus}\"\nbuiltin = {{ layout = \"h_tiles\", children = [{{ app = \"chrome\" }}, {{ layout = \"h_accordion\", children = [{{ app = \"pickle\" }}, {{ app = \"slack\" }}] }}] }}\nexternal = {{ layout = \"v_accordion\", children = [{{ app = \"muse\" }}, {{ app = \"slack2\" }}] }}\n"
+        );
+        let text = text.replace(
+            "pickle = { macos = \"pickle\" }\n",
+            "pickle = { macos = \"pickle\" }\nslack2 = { macos = \"s2\" }\n",
+        );
+        let l = parse(&text, |_| true);
+        assert!(l.errors.is_empty(), "{:?}", l.errors);
+        l.config
+    }
+
+    #[test] // Task 4 리뷰 Important 1: 건너뛴 화면의 칸은 정하지도 기억하지도 않는다
+    fn skipped_screen_is_not_resolved() {
+        let c = ext_tab("muse");
+        let mut f = Fronts::default();
+        f.remember(Some((0, &c.tabs[0])), Some("slack2"));
+        let (fronts, focus) = f.resolve(0, &c.tabs[0], &[Screen::Builtin]);
+        assert_eq!(
+            fronts.keys().map(|k| k.0).collect::<Vec<_>>(),
+            [Screen::Builtin]
+        );
+        assert_eq!(
+            focus, "muse",
+            "놓이지 않는 칸의 기억이 포커스를 바꾸지 않는다"
+        );
+        let mut g = Fronts::default();
+        g.resolve(0, &c.tabs[0], &[Screen::Builtin]);
+        assert!(g.is_empty(), "놓이지 않는 칸에 포커스 기억을 쓰지 않는다");
+    }
+
+    #[test] // Task 4 리뷰 Important 6: 칸이 여럿이면 기억은 칸마다 따로
+    fn two_accordions_remembered_separately() {
+        let c = ext_tab("chrome");
+        let mut f = Fronts::default();
+        f.remember(Some((0, &c.tabs[0])), Some("slack2"));
+        let (fronts, _) = f.resolve(0, &c.tabs[0], &BOTH);
+        assert_eq!(fronts[&(Screen::External, vec![])], 1);
+        assert_eq!(fronts[&(Screen::Builtin, vec![1])], 0);
+    }
+
+    #[test] // Task 4 리뷰 Important 2: Job 화면 순서 번호 → (화면, 경로) 앞 앱
+    fn raise_order_maps_screen_positions() {
+        let c = ext_tab("chrome");
+        let mut f = Fronts::default();
+        f.remember(Some((0, &c.tabs[0])), Some("slack2"));
+        let (fronts, focus) = f.resolve(0, &c.tabs[0], &[Screen::External]);
+        assert_eq!(focus, "chrome");
+        let ext = c.tabs[0].external.as_ref().unwrap();
+        // 외장 트리만 놓일 때 그 트리는 순서 번호 0이지만 External 기억(앞 = slack2)으로 찾아야 한다:
+        // 뒤 앱 muse 먼저, 그다음 앞 앱 slack2.
+        assert_eq!(
+            raise_order(&[(Screen::External, ext)], &fronts, "chrome"),
+            ["muse", "slack2"]
+        );
     }
 }
