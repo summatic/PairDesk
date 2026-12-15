@@ -1762,4 +1762,93 @@ mod tests {
         let tail: Vec<(&str, String)> = f.calls().iter().rev().take(3).rev().map(|c| (c.m, c.app.clone())).collect();
         assert_eq!(tail, [("raise", "chrome".into()), ("raise", "muse".into()), ("focus", "muse".into())]);
     }
+
+    // ================= 평가자 3단계 시험 =================
+    const T4_BUILTIN: &str = "builtin = { layout = \"h_tiles\", children = [{ layout = \"h_accordion\", size = 0.54, children = [{ app = \"muse\" }, { app = \"slack\" }] }, { app = \"chrome\", size = 0.46 }] }";
+    /// Fronts::resolve → tree::raise_order → Job (Task 6 연결을 평가자가 흉내).
+    fn e3_job(tab: &crate::core::config::Tab, fronts: &mut crate::app::fronts::Fronts) -> (Job, HashMap<(Screen, tree::Path), usize>) {
+        let (jobs, skipped) = screens_for_tab(tab, &[ext_screen(), mbp_screen()], &|a| a.to_string());
+        assert_eq!(jobs[0].area, A);
+        let screens: Vec<Screen> = jobs.iter().map(|j| j.screen).collect();
+        let (fr, focus) = fronts.resolve(3, tab, &screens);
+        let roots: Vec<(Screen, &Node)> = jobs.iter().map(|j| (j.screen, &j.root)).collect();
+        let raise_order = crate::app::fronts::raise_order(&roots, &fr, &focus);
+        (Job { tab_index: 3, screens: jobs, padding: 30., raise_order, focus, skipped_external: skipped.then(|| tab.name.clone()) }, fr)
+    }
+    fn e3_tab(focus: &str) -> crate::core::config::Tab { tab_of(&format!("focus = \"{focus}\"\n{T4_BUILTIN}")) }
+    fn e3_run(focus: &str, mem: Option<&str>) -> (Fake, usize) {
+        let tab = e3_tab(focus);
+        let mut fronts = crate::app::fronts::Fronts::default();
+        if let Some(m) = mem { fronts.remember(Some((3, &tab)), Some(m)); }
+        let (j, fr) = e3_job(&tab, &mut fronts);
+        let f = Fake::new();
+        let o = go(&f, &mut Applier::new(), &j);
+        assert!(!o.cancelled && o.warnings.is_empty(), "{:?}", o.warnings);
+        (f, fr[&(Screen::Builtin, vec![0])])
+    }
+    #[test] fn e3_f1() {
+        let (f, front) = e3_run("muse", None);
+        assert_eq!(tail(&f, 4), [t("raise", "slack"), t("raise", "chrome"), t("raise", "muse"), t("focus", "muse")]);
+        assert_eq!(front, 0, "앞 앱 = 뮤즈");
+    }
+    #[test] fn e3_f2() {
+        let (f, front) = e3_run("muse", Some("slack"));
+        assert_eq!(tail(&f, 4), [t("raise", "muse"), t("raise", "chrome"), t("raise", "slack"), t("focus", "slack")]);
+        assert_eq!(f.count("focus", "muse"), 0);
+        assert_eq!(front, 1);
+        let (g, _) = e3_run("muse", None);
+        for a in ["muse", "slack", "chrome"] { assert_eq!(f.set_frames(a), g.set_frames(a), "{a}"); }
+        assert_eq!(f.set_frames("muse"), [r(3440., 530., 700., 849.)]);
+        assert_eq!(f.set_frames("slack"), [r(3470., 530., 700., 849.)]);
+    }
+    #[test] fn e3_f3() {
+        let (f, _) = e3_run("chrome", None);
+        assert_eq!(tail(&f, 4), [t("raise", "slack"), t("raise", "muse"), t("raise", "chrome"), t("focus", "chrome")]);
+    }
+    #[test] fn e3_f4() {
+        let (f, _) = e3_run("chrome", Some("slack"));
+        assert_eq!(tail(&f, 4), [t("raise", "muse"), t("raise", "slack"), t("raise", "chrome"), t("focus", "chrome")]);
+    }
+    fn q1_known(st: &mut Applier) {
+        for (a, w, h) in [("slack", 694., 400.), ("chrome", 620., 652.), ("muse", 480., 512.), ("pickle", 375., 600.)] {
+            st.min_sizes.insert(a.into(), MinSize { w, h });
+        }
+    }
+    #[test] fn e3_k3_apply() {
+        let f = q1(Fake::new());
+        let mut st = Applier::new();
+        q1_known(&mut st);
+        let (j, _) = e3_job(&e3_tab("muse"), &mut crate::app::fronts::Fronts::default());
+        let o = go(&f, &mut st, &j);
+        assert_eq!(f.set_frames("muse"), [r(3440., 530., 700., 849.)]);
+        assert_eq!(f.set_frames("slack"), [r(3470., 530., 700., 849.)]);
+        assert_eq!(f.set_frames("chrome"), [r(4170., 530., 622., 849.)]);
+        assert!(o.warnings.is_empty(), "{:?}", o.warnings);
+    }
+    fn k5_job() -> Job {
+        let tab = tab_of("focus = \"muse\"\nbuiltin = { layout = \"h_tiles\", children = [{ layout = \"h_accordion\", size = 0.3, children = [{ app = \"muse\" }, { app = \"slack\" }] }, { app = \"chrome\", size = 0.7 }] }");
+        e3_job(&tab, &mut crate::app::fronts::Fronts::default()).0
+    }
+    #[test] fn e3_k5_known_apply() {
+        let f = q1(Fake::new());
+        let mut st = Applier::new();
+        q1_known(&mut st);
+        let o = go(&f, &mut st, &k5_job());
+        assert_eq!(frame_of(&f, "muse"), r(3440., 530., 694., 849.));
+        assert_eq!(frame_of(&f, "slack"), r(3470., 530., 694., 849.));
+        assert_eq!(frame_of(&f, "chrome"), r(4164., 530., 628., 849.));
+        assert!(o.warnings.iter().any(|w| w.message().starts_with("칸보다 넓음(최소 너비)")), "{:?}", o.warnings);
+    }
+    #[test] fn e3_k5_unknown_apply() {
+        let f = q1(Fake::new());
+        let mut st = Applier::new();
+        let j = k5_job();
+        go(&f, &mut st, &j);
+        assert_eq!(frame_of(&f, "muse"), r(3440., 530., 694., 849.));
+        assert_eq!(frame_of(&f, "slack"), r(3470., 530., 694., 849.));
+        assert_eq!(frame_of(&f, "chrome"), r(4164., 530., 628., 849.));
+        f.clear();
+        go(&f, &mut st, &j);
+        assert_eq!(f.total("set_frame"), 0);
+    }
 }

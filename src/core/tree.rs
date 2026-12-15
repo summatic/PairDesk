@@ -1276,3 +1276,58 @@ mod eval_obs {
         );
     }
 }
+
+#[cfg(test)]
+mod eval_stage3 {
+    use super::*;
+    use std::collections::HashMap;
+    const A: Rect = Rect { x: 3440., y: 530., w: 1352., h: 849. };
+    fn r(x: f64, y: f64, w: f64, h: f64) -> Rect { Rect { x, y, w, h } }
+    fn app(a: &str) -> Node { Node::App(a.into()) }
+    fn acc(dir: Dir, a: &str, b: &str) -> Node { Node::Container { kind: Kind::Accordion, dir, children: vec![(app(a), 1.), (app(b), 1.)] } }
+    fn h(c: Vec<(Node, f64)>) -> Node { Node::Container { kind: Kind::Tiles, dir: Dir::H, children: c } }
+    fn none(_: &str) -> MinSize { MinSize::default() }
+    fn mm(p: &[(&'static str, f64, f64)]) -> impl Fn(&str) -> MinSize {
+        let m: HashMap<String, MinSize> = p.iter().map(|(a, w, h)| (a.to_string(), MinSize { w: *w, h: *h })).collect();
+        move |a: &str| m.get(a).copied().unwrap_or_default()
+    }
+    fn q1() -> impl Fn(&str) -> MinSize { mm(&[("slack", 694., 400.), ("chrome", 620., 652.), ("muse", 480., 512.), ("pickle", 375., 600.)]) }
+    fn rects(s: &[Slot]) -> Vec<Rect> { s.iter().map(|s| s.rect).collect() }
+
+    #[test] fn s3_k1() {
+        let n = acc(Dir::H, "a", "b");
+        assert_eq!(rects(&layout(&n, A, 30., &none)), [r(3440., 530., 1322., 849.), r(3470., 530., 1322., 849.)]);
+        assert_eq!(rects(&layout(&n, A, 0., &none)), [r(3440., 530., 1352., 849.), r(3440., 530., 1352., 849.)]);
+        assert_eq!(rects(&layout(&n, A, 100., &none)), [r(3440., 530., 1252., 849.), r(3540., 530., 1252., 849.)]);
+    }
+    #[test] fn s3_k2() {
+        assert_eq!(rects(&layout(&acc(Dir::V, "a", "b"), A, 30., &none)), [r(3440., 530., 1352., 819.), r(3440., 560., 1352., 819.)]);
+    }
+    #[test] fn s3_k3() {
+        let t4 = h(vec![(acc(Dir::H, "muse", "slack"), 0.54), (app("chrome"), 0.46)]);
+        let s = layout(&t4, A, 30., &q1());
+        assert_eq!(rects(&s), [r(3440., 530., 700., 849.), r(3470., 530., 700., 849.), r(4170., 530., 622., 849.)]);
+        assert!(s.iter().all(|s| !s.overflow_w && !s.overflow_h), "{s:?}");
+    }
+    #[test] fn s3_k4() {
+        assert_eq!(min_size(&acc(Dir::H, "muse", "slack"), 30., &q1()), MinSize { w: 724., h: 512. });
+        assert_eq!(min_size(&acc(Dir::V, "pickle", "chrome"), 30., &q1()), MinSize { w: 620., h: 682. });
+    }
+    #[test] fn s3_k5_known() {
+        let t = h(vec![(acc(Dir::H, "muse", "slack"), 0.3), (app("chrome"), 0.7)]);
+        let s = layout(&t, A, 30., &q1());
+        assert_eq!(rects(&s), [r(3440., 530., 694., 849.), r(3470., 530., 694., 849.), r(4164., 530., 628., 849.)]);
+        assert!(s.iter().any(|s| s.overflow_w), "{s:?}");
+    }
+    #[test] fn s3_k6() {
+        let s = layout(&acc(Dir::H, "a", "b"), r(0., 25., 700., 849.), 30., &mm(&[("a", 694., 0.), ("b", 690., 0.)]));
+        assert_eq!(rects(&s), [r(0., 25., 694., 849.), r(30., 25., 690., 849.)]);
+        assert!(s.iter().any(|s| s.overflow_w), "{s:?}");
+        let t = h(vec![(acc(Dir::H, "pickle", "chrome"), 1.), (app("a"), 1.)]);
+        let q = mm(&[("chrome", 620., 652.), ("pickle", 375., 600.)]);
+        let s = layout(&t, r(0., 0., 1352., 600.), 30., &q);
+        let (p, c) = (s[0].rect, s[1].rect);
+        assert_eq!((p.y, c.y, p.h, c.h, c.x - p.x), (0., 0., 600., 652., 30.));
+        assert!(s.iter().any(|s| s.overflow_h), "{s:?}");
+    }
+}

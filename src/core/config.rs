@@ -1313,3 +1313,53 @@ mod eval_stage2 {
         assert!(l.config.tabs[1].builtin.is_none() && l.config.tabs[1].external.is_some());
     }
 }
+
+#[cfg(test)]
+mod eval_stage3 {
+    use super::*;
+    const APPS: &str = "[apps]\nslack = { macos = \"s\" }\nchrome = { macos = \"c\" }\nmuse = { macos = \"m\" }\npickle = { macos = \"p\" }\n";
+    fn hk(_: &str) -> bool { true }
+    fn cfg(body: &str) -> String {
+        format!("{APPS}\n[[tabs]]\nname = \"ok\"\nhotkey = \"Ctrl+Alt+Digit1\"\nfocus = \"slack\"\nbuiltin = {{ app = \"slack\" }}\n\n[[tabs]]\nname = \"X\"\nhotkey = \"Ctrl+Alt+Digit2\"\n{body}\n")
+    }
+    fn only_x_dropped(body: &str) -> ConfigError {
+        let l = parse(&cfg(body), hk);
+        let names: Vec<_> = l.config.tabs.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["ok"], "{body}");
+        assert_eq!(l.errors.len(), 1, "{body}: {:?}", l.errors);
+        assert!(l.errors[0].to_string().contains("X"));
+        l.errors[0].clone()
+    }
+    #[test] fn s3_c1() {
+        only_x_dropped("focus = \"muse\"\nbuiltin = { layout = \"h_accordion\", children = [{ app = \"muse\" }] }");
+        only_x_dropped("focus = \"muse\"\nbuiltin = { layout = \"h_accordion\", children = [{ app = \"muse\" }, { app = \"slack\" }, { app = \"chrome\" }] }");
+        // (1) 자식 1개를 정규화하지 않음: 탭이 살아남지 않음(위에서 확인) — tiles는 정규화됨을 대조
+        let l = parse(&cfg("focus = \"muse\"\nbuiltin = { layout = \"h_tiles\", children = [{ app = \"muse\" }] }"), hk);
+        assert_eq!(l.config.tabs.len(), 2);
+    }
+    #[test] fn s3_c2() {
+        only_x_dropped("focus = \"muse\"\nbuiltin = { layout = \"h_accordion\", children = [{ app = \"muse\" }, { layout = \"v_tiles\", children = [{ app = \"pickle\" }, { app = \"chrome\" }] }] }");
+    }
+    #[test] fn s3_c3() {
+        only_x_dropped("focus = \"muse\"\nbuiltin = { layout = \"h_accordion\", children = [{ app = \"muse\", size = 0.5 }, { app = \"slack\" }] }");
+        let l = parse(&cfg("focus = \"muse\"\nbuiltin = { layout = \"h_tiles\", children = [{ layout = \"h_accordion\", size = 0.54, children = [{ app = \"muse\" }, { app = \"slack\" }] }, { app = \"chrome\", size = 0.46 }] }"), hk);
+        assert!(l.errors.is_empty(), "{:?}", l.errors);
+        assert_eq!(l.config.tabs.len(), 2);
+    }
+    #[test] fn s3_c4() {
+        let (head, ex) = DEFAULT_TOML.split_once("# (예시)").unwrap();
+        let ex: Vec<String> = ex.lines().skip(1).map(|l| l.strip_prefix("# ").unwrap_or(l).to_string()).collect();
+        let text = format!("{head}\n{}\n", ex.join("\n"));
+        let l = parse(&text, crate::app::hotkeys::hotkey_ok);
+        assert!(l.errors.is_empty(), "{:?}", l.errors);
+        assert_eq!(l.config.tabs.len(), 4);
+        let t = &l.config.tabs[3];
+        let acc = Node::Container { kind: Kind::Accordion, dir: Dir::H, children: vec![(Node::App("muse".into()), 1.), (Node::App("slack".into()), 1.)] };
+        let b = Node::Container { kind: Kind::Tiles, dir: Dir::H, children: vec![(acc, 0.54), (Node::App("chrome".into()), 0.46)] };
+        assert_eq!(t.builtin, Some(b));
+        let ext_unnorm = Node::Container { kind: Kind::Tiles, dir: Dir::H, children: vec![(Node::App("pickle".into()), 1.)] };
+        assert!(t.external == Some(Node::App("pickle".into())) || t.external == Some(ext_unnorm), "{:?}", t.external);
+        assert_eq!(t.focus, "muse");
+        assert_eq!(t.hotkey, "Ctrl+Alt+Digit4");
+    }
+}

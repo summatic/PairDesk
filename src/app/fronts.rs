@@ -304,3 +304,93 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod eval_stage3 {
+    use super::*;
+    use crate::core::config::{Config, DEFAULT_TOML, load_or_create, parse};
+
+    /// 기본 탭 1~3 + 탭 4(내장만) + 탭 5(탭 4와 같은 트리, focus chrome, ⌃⌥5). 번호는 0부터.
+    fn text() -> String {
+        let t4 = "builtin = { layout = \"h_tiles\", children = [{ layout = \"h_accordion\", size = 0.54, children = [{ app = \"muse\" }, { app = \"slack\" }] }, { app = \"chrome\", size = 0.46 }] }";
+        format!("{DEFAULT_TOML}\n[[tabs]]\nname = \"t4\"\nhotkey = \"Ctrl+Alt+Digit4\"\nfocus = \"muse\"\n{t4}\n\n[[tabs]]\nname = \"t5\"\nhotkey = \"Ctrl+Alt+Digit5\"\nfocus = \"chrome\"\n{t4}\n")
+    }
+    fn cfg() -> Config {
+        let l = parse(&text(), |_| true);
+        assert!(l.errors.is_empty(), "{:?}", l.errors);
+        assert_eq!(l.config.tabs.len(), 5);
+        l.config
+    }
+    const T1: usize = 0;
+    const T4: usize = 3;
+    const T5: usize = 4;
+    fn key(c: &Config, bundle: &str) -> Option<String> { app_key(&c.apps, bundle) }
+    /// 단축키 처리 흉내: 맨 앞 앱 읽기 → remember(마지막 적용 탭) → resolve(새 탭). 마지막 적용 탭을 갱신.
+    fn press(f: &mut Fronts, c: &Config, last: &mut Option<usize>, bundle: &str, to: usize) -> (usize, String) {
+        let k = key(c, bundle);
+        f.remember(last.map(|i| (i, &c.tabs[i])), k.as_deref());
+        let (fr, focus) = f.resolve(to, &c.tabs[to], &[Screen::Builtin, Screen::External]);
+        *last = Some(to);
+        (fr.get(&(Screen::Builtin, vec![0])).copied().unwrap_or(usize::MAX), focus)
+    }
+    fn mem(f: &Fronts, tab: usize) -> Option<&str> { f.memory.get(&(tab, Screen::Builtin, vec![0])).map(|s| s.as_str()) }
+    const SLACK: &str = "com.tinyspeck.slackmacgap";
+
+    #[test] fn s3_d2() {
+        let c = cfg();
+        let mut f = Fronts::default();
+        let mut last = None;
+        assert!(f.is_empty());
+        assert_eq!(press(&mut f, &c, &mut last, SLACK, T4), (0, "muse".into()));
+    }
+    #[test] fn s3_d3() {
+        let c = cfg();
+        let mut f = Fronts::default();
+        let mut last = None;
+        press(&mut f, &c, &mut last, "com.meta.endo", T4);
+        press(&mut f, &c, &mut last, SLACK, T1);
+        assert_eq!(mem(&f, T4), Some("slack"));
+        assert_eq!(press(&mut f, &c, &mut last, SLACK, T4), (1, "slack".into()));
+        assert_eq!(mem(&f, T4), Some("slack"));
+    }
+    #[test] fn s3_d4() {
+        let c = cfg();
+        // (1)
+        let mut f = Fronts::default();
+        let mut last = None;
+        press(&mut f, &c, &mut last, "x", T4);
+        assert_eq!(mem(&f, T4), Some("muse"));
+        assert_eq!(press(&mut f, &c, &mut last, SLACK, T4), (1, "slack".into()));
+        assert_eq!(mem(&f, T4), Some("slack"));
+        // (2)(3)(4)
+        for b in ["com.google.Chrome", "com.apple.TextEdit", "com.hanseok.pairdesk"] {
+            let mut f = Fronts::default();
+            let mut last = None;
+            press(&mut f, &c, &mut last, "x", T4);
+            assert_eq!(mem(&f, T4), Some("muse"));
+            let k = key(&c, b);
+            f.remember(Some((T4, &c.tabs[T4])), k.as_deref());
+            assert_eq!(mem(&f, T4), Some("muse"), "{b}");
+            assert_eq!(f.memory.len(), 1, "{b}");
+        }
+    }
+    #[test] fn s3_d5_c() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.toml");
+        std::fs::write(&p, text()).unwrap();
+        let before = std::fs::read(&p).unwrap();
+        let c = load_or_create(&p, |_| true).config;
+        let mut f = Fronts::default();
+        let mut last = None;
+        press(&mut f, &c, &mut last, "x", T4);
+        press(&mut f, &c, &mut last, SLACK, T4);
+        assert_eq!(mem(&f, T4), Some("slack"));
+        // 탭 5는 기억을 나눠 쓰지 않음
+        assert_eq!(mem(&f, T5), None);
+        assert_eq!(press(&mut f, &c, &mut last, "x", T5), (0, "chrome".into()));
+        // (다) 새 상태 객체
+        let g = Fronts::default();
+        assert!(g.is_empty());
+        assert_eq!(std::fs::read(&p).unwrap(), before);
+    }
+}
