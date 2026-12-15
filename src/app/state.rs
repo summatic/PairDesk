@@ -1,6 +1,6 @@
 //! 메뉴에 보일 상태와 메뉴 내용(순수 함수). 실제 메뉴 위젯은 app::mod가 이 목록으로 만든다 (설계 4절, R6, R7).
 
-use crate::core::apply::Outcome;
+use crate::core::apply::{Outcome, Warning};
 
 /// 탭 메뉴 줄 하나.
 #[derive(Clone, Debug, PartialEq)]
@@ -84,14 +84,21 @@ pub fn on_outcome(s: &mut MenuState, o: &Outcome, app_name: &dyn Fn(&str) -> Str
         return;
     }
     s.last_applied = Some(o.tab_index);
-    s.warnings = o.warnings.iter().map(|w| format!("{}: {}", app_name(w.app()), w.message())).collect();
+    s.warnings = o.warnings.iter().map(|w| warning_line(w, app_name)).collect();
+}
+
+/// 경고 한 줄. 앱 경고는 "앱 이름: 문구", 외장 없음은 탭 이름을 넣은 문장(4판 3.4).
+fn warning_line(w: &Warning, app_name: &dyn Fn(&str) -> String) -> String {
+    match w {
+        Warning::NoExternal(tab) => format!("{} — \"{tab}\"의 외장 트리를 건너뜀", w.message()),
+        _ => format!("{}: {}", app_name(w.app()), w.message()),
+    }
 }
 
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::apply::{Outcome, Warning};
 
     fn base() -> MenuState {
         MenuState {
@@ -208,5 +215,12 @@ mod tests {
         let mut s = base();
         s.config_errors = vec!["「뮤즈 – 피클」: focus는 이 탭의 앱이어야 함".into()];
         assert_eq!(warning_lines(&menu_model(&s)), ["⚠ 설정: 「뮤즈 – 피클」: focus는 이 탭의 앱이어야 함"]);
+    }
+
+    #[test] // 4판 3.4, 05 S2-L3-2 문구
+    fn no_external_line_names_the_tab() {
+        let mut s = base();
+        on_outcome(&mut s, &outcome(2, vec![Warning::NoExternal("뮤즈 – 크롬".into())]), &name);
+        assert_eq!(warning_lines(&menu_model(&s)), ["⚠ 외장 모니터 없음 — \"뮤즈 – 크롬\"의 외장 트리를 건너뜀"]);
     }
 }

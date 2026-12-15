@@ -1,7 +1,8 @@
 //! 화면 전환 절차 (4판 설계 4.5, 3판 6.1·6.3, R2~R4, R8). 플랫폼 호출은 `WindowBackend`로, 시간은 `Clock`으로 주입한다.
 
 use super::geom::Rect;
-use super::layout::{TOLERANCE, within_tolerance};
+use super::config::Tab;
+use super::layout::{ScreenInfo, TOLERANCE, pick_screens, usable_area, within_tolerance};
 pub use super::requests::CancelToken;
 use super::tree::{self, MinSize, Node, Slot};
 use std::collections::HashMap;
@@ -81,6 +82,8 @@ pub enum Warning {
     Overflow(String),
     /// 최소 높이 때문에 칸을 넘음.
     OverflowHeight(String),
+    /// 외장 모니터가 없어 외장 트리를 건너뜀. 값은 탭 이름(4판 3.4).
+    NoExternal(String),
 }
 
 impl Warning {
@@ -92,7 +95,8 @@ impl Warning {
             | Self::FullScreen(a)
             | Self::NotResponding(a)
             | Self::Overflow(a)
-            | Self::OverflowHeight(a) => a,
+            | Self::OverflowHeight(a)
+            | Self::NoExternal(a) => a,
         }
     }
 
@@ -106,6 +110,7 @@ impl Warning {
             Self::NotResponding(_) => "응답 없음",
             Self::Overflow(_) => "칸보다 넓음(최소 너비) — 짝 창을 줄여 맞춤",
             Self::OverflowHeight(_) => "칸보다 높음(최소 높이) — 겹쳐 맞춤",
+            Self::NoExternal(_) => "외장 모니터 없음",
         }
     }
 
@@ -119,6 +124,7 @@ impl Warning {
             Self::NotResponding(_) => "not_responding",
             Self::Overflow(_) => "overflow",
             Self::OverflowHeight(_) => "overflow_height",
+            Self::NoExternal(_) => "no_external",
         }
     }
 }
@@ -158,6 +164,26 @@ pub struct Job {
     /// 앞으로 가져오기 순서(`tree::raise_order`). 마지막이 포커스.
     pub raise_order: Vec<String>,
     pub focus: String,
+    /// 외장 모니터가 없어 외장 트리를 건너뛰었으면 그 탭 이름(경고로 알린다).
+    pub skipped_external: Option<String>,
+}
+
+/// 탭의 트리들을 놓을 화면을 골라 화면별 요청으로 만든다(4판 4.1). `id`는 앱 이름 → backend 식별자.
+/// 외장 트리를 놓을 화면이 없으면 그 트리는 빼고(실행·이동하지 않음) 두 번째 값이 참.
+pub fn screens_for_tab(tab: &Tab, screens: &[ScreenInfo], id: &dyn Fn(&str) -> String) -> (Vec<ScreenJob>, bool) {
+    let (builtin, external) = pick_screens(screens, tab.builtin.is_some());
+    let mut out = Vec::new();
+    if let (Some(root), Some(i)) = (&tab.builtin, builtin) {
+        out.push(ScreenJob { screen: Screen::Builtin, area: usable_area(screens, i), root: root.map_apps(id) });
+    }
+    let mut skipped = false;
+    if let Some(root) = &tab.external {
+        match external {
+            Some(i) => out.push(ScreenJob { screen: Screen::External, area: usable_area(screens, i), root: root.map_apps(id) }),
+            None => skipped = true,
+        }
+    }
+    (out, skipped)
 }
 
 /// 앱 하나의 처리 기록 (R1). 창 제목은 담지 않는다.
@@ -222,6 +248,7 @@ impl<W> Run<W> {
         } else {
             let mut w: Vec<Warning> = self.skipped.iter().flatten().cloned().collect();
             w.extend((0..self.items.len()).flat_map(overflow));
+            w.extend(job.skipped_external.clone().map(Warning::NoExternal));
             w
         };
         let log = self
@@ -694,7 +721,7 @@ mod tests {
     /// 내장 화면 하나에 트리 하나인 요청. 앞으로 가져오기 순서는 `tree::raise_order`(accordion 앞 앱은 첫 앱).
     fn tab_job(tab_index: usize, root: Node, focus: &str) -> Job {
         let raise_order = tree::raise_order(&[&root], &|_, _| 0, focus);
-        Job { tab_index, screens: vec![ScreenJob { screen: Screen::Builtin, area: A, root }], padding: 30., raise_order, focus: focus.into() }
+        Job { tab_index, screens: vec![ScreenJob { screen: Screen::Builtin, area: A, root }], padding: 30., raise_order, focus: focus.into(), skipped_external: None }
     }
 
     /// 기본 설정 파일에서 읽은 탭 1~3 (4판 3.2: 3판 프리셋과 같은 좌표, 합격 기준 S1-L2-R3). 가짜 backend는 앱 이름을 식별자로 쓴다.
@@ -1537,4 +1564,117 @@ mod tests {
     }
     #[test] fn e01_a24_details() { let f = Fake::new().with("slack", |s| { s.kind = Kind::FullScreen; s.fail = Some(("exit_full_screen", BackendError::NotResponding)); }); run(&f, &mut Applier::new(), 1); assert_eq!(f.count("raise", "pickle"), 1); }
     #[test] fn e01_a25_details() { let f = Fake::new().with("slack", |s| { s.kind = Kind::FullScreen; s.unfull_after = None; }).with("pickle", |s| s.kind = Kind::NoWindow); let o = run(&f, &mut Applier::new(), 1); assert_eq!(o.warnings[1].message(), "창을 찾지 못함 — 다른 데스크탑에 있을 수 있음"); }
+
+    // ---- 4판 외장 화면 트리 (05 S2-L2-A*) ----
+
+    const E: Rect = Rect { x: 0., y: 25., w: 3440., h: 1415. };
+    fn ext_screen() -> ScreenInfo {
+        ScreenInfo { builtin: false, frame_cocoa: r(0., 0., 3440., 1440.), visible_cocoa: r(0., 0., 3440., 1415.) }
+    }
+    /// 외장(주 화면, 높이 1440) 오른쪽의 내장 화면 — AX 영역 A.
+    fn mbp_screen() -> ScreenInfo {
+        ScreenInfo { builtin: true, frame_cocoa: r(3440., 61., 1352., 878.), visible_cocoa: r(3440., 61., 1352., 849.) }
+    }
+    /// 외장 없이 내장 화면만(주 화면).
+    fn mbp_screen_alone() -> ScreenInfo {
+        ScreenInfo { builtin: true, frame_cocoa: r(0., 0., 1352., 878.), visible_cocoa: r(0., 0., 1352., 849.) }
+    }
+    fn tab_of(toml_tab: &str) -> crate::core::config::Tab {
+        let text = format!(
+            "[apps]\nslack = {{ macos = \"slack\" }}\nchrome = {{ macos = \"chrome\" }}\nmuse = {{ macos = \"muse\" }}\npickle = {{ macos = \"pickle\" }}\n[[tabs]]\nname = \"뮤즈 – 크롬 / 피클\"\nhotkey = \"Ctrl+Alt+Digit4\"\n{toml_tab}\n"
+        );
+        let l = crate::core::config::parse(&text, |_| true);
+        assert!(l.errors.is_empty(), "{:?}", l.errors);
+        l.config.tabs[0].clone()
+    }
+    /// 탭과 화면 목록으로 전환 요청을 만든다(앱 키를 그대로 식별자로).
+    fn screen_job(tab: &crate::core::config::Tab, screens: &[ScreenInfo]) -> Job {
+        let (jobs, skipped) = screens_for_tab(tab, screens, &|a| a.to_string());
+        let roots: Vec<&Node> = jobs.iter().map(|j| &j.root).collect();
+        let raise_order = tree::raise_order(&roots, &|_, _| 0, &tab.focus);
+        Job { tab_index: 3, screens: jobs, padding: 30., raise_order, focus: tab.focus.clone(), skipped_external: skipped.then(|| tab.name.clone()) }
+    }
+    fn a1_tab() -> crate::core::config::Tab {
+        tab_of("focus = \"muse\"\nbuiltin = { layout = \"h_tiles\", children = [{ app = \"muse\", size = 0.4 }, { app = \"chrome\", size = 0.6 }] }\nexternal = { layout = \"h_tiles\", children = [{ app = \"pickle\" }] }")
+    }
+
+    #[test] // S2-L2-A1
+    fn builtin_and_external_trees_in_one_job() {
+        let f = Fake::new();
+        let j = screen_job(&a1_tab(), &[ext_screen(), mbp_screen()]);
+        let o = Applier::new().apply(&f, f.clock.as_ref(), &CancelToken::never(), &j);
+        assert!(o.warnings.is_empty(), "{:?}", o.warnings);
+        assert_eq!(f.set_frames("muse"), [r(3440., 530., 541., 849.)]);
+        assert_eq!(f.set_frames("chrome"), [r(3981., 530., 811., 849.)]);
+        assert_eq!(f.set_frames("pickle"), [E]);
+        let tail: Vec<(&str, String)> = f.calls().iter().rev().take(4).rev().map(|c| (c.m, c.app.clone())).collect();
+        assert_eq!(tail, [("raise", "chrome".into()), ("raise", "pickle".into()), ("raise", "muse".into()), ("focus", "muse".into())]);
+        let screens: Vec<Screen> = o.log.iter().map(|e| e.screen).collect();
+        assert_eq!(screens, [Screen::Builtin, Screen::Builtin, Screen::External]);
+    }
+
+    #[test] // S2-L2-A2
+    fn vertical_split_fits_on_external() {
+        let f = Fake::new();
+        let tab = tab_of("focus = \"muse\"\nbuiltin = { layout = \"h_tiles\", children = [{ app = \"muse\" }] }\nexternal = { layout = \"v_tiles\", children = [{ app = \"pickle\" }, { app = \"chrome\" }] }");
+        let o = Applier::new().apply(&f, f.clock.as_ref(), &CancelToken::never(), &screen_job(&tab, &[ext_screen(), mbp_screen()]));
+        assert_eq!(f.set_frames("pickle"), [r(0., 25., 3440., 708.)]);
+        assert_eq!(f.set_frames("chrome"), [r(0., 733., 3440., 707.)]);
+        assert!(o.warnings.is_empty());
+    }
+
+    #[test] // S2-L2-A3, Review Focus 2
+    fn missing_monitor_skips_external_tree_and_warns_once() {
+        let f = Fake::new();
+        let o = Applier::new().apply(&f, f.clock.as_ref(), &CancelToken::never(), &screen_job(&a1_tab(), &[mbp_screen_alone()]));
+        assert_eq!(f.set_frames("muse"), [r(0., 29., 541., 849.)]);
+        assert!(methods_for(&f, "pickle").is_empty(), "건너뛴 트리의 앱은 실행·이동하지 않는다");
+        assert_eq!(o.warnings, [Warning::NoExternal("뮤즈 – 크롬 / 피클".into())]);
+        assert!(!o.cancelled);
+        assert!(o.log.iter().all(|e| e.app != "pickle"));
+    }
+
+    #[test] // S2-L2-S6, Review Focus 2
+    fn external_only_tab_without_monitor_moves_nothing() {
+        let f = Fake::new();
+        let tab = tab_of("focus = \"pickle\"\nexternal = { layout = \"h_tiles\", children = [{ app = \"pickle\" }] }");
+        let j = screen_job(&tab, &[mbp_screen_alone()]);
+        assert!(j.screens.is_empty());
+        let o = Applier::new().apply(&f, f.clock.as_ref(), &CancelToken::never(), &j);
+        assert!(f.calls().is_empty(), "{:?}", f.calls());
+        assert_eq!(o.warnings, [Warning::NoExternal("뮤즈 – 크롬 / 피클".into())]);
+    }
+
+    #[test] // S2-L2-A4
+    fn window_on_external_is_moved_into_builtin_cell() {
+        let f = Fake::new().with("chrome", |s| s.frame = r(100., 100., 800., 600.)).with("slack", |s| s.frame = r(200., 200., 800., 600.));
+        run(&f, &mut Applier::new(), 3);
+        assert_eq!(f.set_frames("chrome"), [r(3981., 530., 811., 849.)]);
+        assert!(methods_for(&f, "slack").is_empty());
+    }
+
+    #[test] // S2-L2-A5
+    fn learning_on_external_uses_its_area() {
+        let f = Fake::new().with("pickle", |s| s.min_w = Some(1500.));
+        let tab = tab_of("focus = \"chrome\"\nexternal = { layout = \"h_tiles\", children = [{ app = \"pickle\", size = 0.4 }, { app = \"chrome\", size = 0.6 }] }");
+        let j = screen_job(&tab, &[ext_screen(), mbp_screen()]);
+        let mut st = Applier::new();
+        st.apply(&f, f.clock.as_ref(), &CancelToken::never(), &j);
+        assert_eq!(f.set_frames("chrome").last(), Some(&r(1500., 25., 1940., 1415.)));
+        f.clear();
+        st.apply(&f, f.clock.as_ref(), &CancelToken::never(), &j);
+        assert_eq!(f.total("set_frame"), 0);
+    }
+
+    #[test]
+    fn cancelled_job_has_no_external_warning() {
+        let f = Fake::new();
+        let j = screen_job(&a1_tab(), &[mbp_screen_alone()]);
+        let m: Mailbox<u8> = Mailbox::new();
+        m.submit(1);
+        let (_, cancel) = m.take();
+        m.submit(2);
+        let o = Applier::new().apply(&f, f.clock.as_ref(), &cancel, &j);
+        assert!(o.cancelled && o.warnings.is_empty());
+    }
 }
