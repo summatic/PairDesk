@@ -2,6 +2,7 @@
 
 - 날짜: 2026-12-15
 - 상태: **승인됨(2026-12-15)** — 3판, 설계 검토 2회 반영. Q4~Q7은 추천안으로 확정
+- **4판으로 일부 대체(2026-12-15 승인):** 화면 구성·프리셋·설정 형식·전환 대상 수는 `2026-12-15-tree-tabs-design.md`가 우선한다. 나머지는 이 문서 그대로
 - 브리프: https://claude.ai/artifact/RMbxoTbYYRtZhcwxUQ9iG7 (원안은 Electron 세 칸 앱. 아래 「결정 기록」대로 바뀜)
 - 검토 기록: `_workspace/01_design-reviewer_review.md`
 

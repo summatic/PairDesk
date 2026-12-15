@@ -1,7 +1,7 @@
 # Pairdesk 설계 4판: 탭마다 창 트리
 
 - 날짜: 2026-12-15
-- 상태: **초안 3판** — 설계 검토 2회 반영(`_workspace/06_design-reviewer_tree-tabs.md`, 2차 총평 "수정 후 승인"), 사용자 승인 전
+- 상태: **승인됨(2026-12-15)** — 설계 검토 2회 반영(`_workspace/06_design-reviewer_tree-tabs.md`)
 - 바탕: 승인된 3판 `docs/superpowers/specs/2026-12-15-window-presets-design.md`(이하 "3판"). 이 문서는 3판에서 **바뀌는 부분만** 적는다. 적지 않은 부분(권한·서명·스레드·AX 타임아웃·창 찾기·실행·다시 열기·전체 화면 해제·안전 규칙·R1~R11)은 3판 그대로다.
 - 계기: 사용자 요청(2026-12-15) "트리 구조로 두고, 탭으로 트리를 바꾸는 것". 참고: AeroSpace 가이드 Tree 절(https://nikitabobko.github.io/AeroSpace/guide#tree)
 
