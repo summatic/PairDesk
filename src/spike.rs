@@ -58,7 +58,7 @@ pub fn run(args: &[String]) {
         "unfull" => unfull(&bundle),
         "listen" => listen(),
         "stack" => stack(&args[1..]),
-        "front" => front(),
+        "front" => front(args.get(1).is_some_and(|a| a == "notray")),
         _ => log("알 수 없는 실험"),
     }
     log("--- 끝");
@@ -425,6 +425,7 @@ fn press_loop(secs: u64, tray: &[&str], mut on: impl FnMut(usize) + 'static) {
             log(&format!("메뉴 막대 아이콘: {}", icon.is_some()));
         }
         while let Ok(e) = GlobalHotKeyEvent::receiver().try_recv() {
+            log(&format!("단축키 신호 {:?} 등록됨={}", e.state, ids.contains(&e.id)));
             if e.state == HotKeyState::Pressed
                 && let Some(i) = ids.iter().position(|id| *id == e.id)
             {
@@ -493,9 +494,10 @@ fn stack(bundles: &[String]) {
 
 /// Q-T3. 단축키(⌃⌥1)와 메뉴 막대 메뉴 항목을 누를 때 메인 스레드에서 맨 앞 앱을 한 번 읽어
 /// "누르기 직전 맨 앞 앱"인지, Pairdesk(이 실험 앱)로 바뀌는지를 기록한다. 번들 ID는 실험 기록에만 남긴다.
-fn front() {
+fn front(no_tray: bool) {
     let me = NSRunningApplication::currentApplication().processIdentifier();
-    press_loop(240, &["탭 T 고르기", "탭 U 고르기"], move |n| {
+    let menu: &[&str] = if no_tray { &[] } else { &["탭 T 고르기", "탭 U 고르기"] };
+    press_loop(240, menu, move |n| {
         let app = NSWorkspace::sharedWorkspace().frontmostApplication();
         let id = app.as_ref().and_then(|a| a.bundleIdentifier()).map_or("-".into(), |s| s.to_string());
         let is_me = app.map(|a| a.processIdentifier()) == Some(me);
