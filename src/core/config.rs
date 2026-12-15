@@ -316,8 +316,16 @@ fn check_tab(
     }
     let mut seen = Vec::new();
     let mut convert = |n: Option<RawNode>| -> Result<Option<Node>, ConfigError> {
-        n.map(|n| node(apps, &n, label, 1, &mut seen).map(normalized))
-            .transpose()
+        n.map(|n| {
+            // 맨 위 칸의 size는 쓰이지 않지만 적었으면 다른 칸과 같이 검증한다.
+            if n.size.is_some_and(|s| s <= 0.0 || !s.is_finite()) {
+                return Err(ConfigError::BadSize {
+                    tab: label.to_string(),
+                });
+            }
+            node(apps, &n, label, 1, &mut seen).map(normalized)
+        })
+        .transpose()
     };
     let builtin = convert(raw.builtin)?;
     let external = convert(raw.external)?;
@@ -704,6 +712,14 @@ mod tests {
         }
     }
 
+    #[test] // 코드 리뷰: 맨 위 칸에 적은 size도 검증
+    fn root_size_rejected() {
+        assert!(matches!(
+            rejected("focus = \"slack\"\nbuiltin = { app = \"slack\", size = -1 }"),
+            ConfigError::BadSize { .. }
+        ));
+    }
+
     #[test]
     fn focus_not_in_tab_rejected() {
         assert_eq!(
@@ -910,5 +926,366 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), "not = [valid");
         assert_eq!(l.config.tabs.len(), 3);
         assert_eq!(l.errors.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod eval_stage1 {
+    use super::*;
+    use crate::app::hotkeys::hotkey_ok as hk;
+    const T1: &str = "Slack – 피클";
+    const T2: &str = "뮤즈 – 피클";
+    const T3: &str = "뮤즈 – 크롬";
+    const T2_BUILTIN: &str = "builtin = { layout = \"h_tiles\", children = [\n  { app = \"muse\", size = 0.5 },\n  { app = \"pickle\", size = 0.5 },\n] }";
+    fn names(l: &Loaded) -> Vec<String> {
+        l.config.tabs.iter().map(|t| t.name.clone()).collect()
+    }
+    fn t2(builtin: &str) -> String {
+        assert!(DEFAULT_TOML.contains(T2_BUILTIN));
+        DEFAULT_TOML.replacen(T2_BUILTIN, builtin, 1)
+    }
+    /// 탭 2만 빠지고 오류 1개(탭 2 이름 포함). 파일 바이트 그대로.
+    fn only_t2_dropped(text: &str) -> ConfigError {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.toml");
+        fs::write(&p, text).unwrap();
+        let l = load_or_create(&p, hk);
+        assert_eq!(fs::read_to_string(&p).unwrap(), text, "bytes");
+        assert_eq!(names(&l), [T1, T3], "{:?}", l.errors);
+        assert_eq!(l.errors.len(), 1, "{:?}", l.errors);
+        assert!(l.errors[0].to_string().contains(T2), "{}", l.errors[0]);
+        l.errors[0].clone()
+    }
+    fn whole_file_default(text: &str) -> Vec<ConfigError> {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.toml");
+        fs::write(&p, text).unwrap();
+        let l = load_or_create(&p, hk);
+        assert_eq!(fs::read_to_string(&p).unwrap(), text, "bytes");
+        assert_eq!(names(&l), [T1, T2, T3]);
+        assert_eq!(l.config, parse(DEFAULT_TOML, hk).config);
+        assert!(!l.errors.is_empty());
+        l.errors
+    }
+
+    #[test]
+    fn s1_c1() {
+        let e = only_t2_dropped(&t2(
+            "builtin = { layout = \"h_tiles\", children = [\n  { app = \"muse\", layout = \"h_tiles\", children = [{ app = \"chrome\" }], size = 0.5 },\n  { app = \"pickle\", size = 0.5 },\n] }",
+        ));
+        println!("C1: {e}");
+    }
+    #[test]
+    fn s1_c2() {
+        only_t2_dropped(&t2(
+            "builtin = { layout = \"h_tiles\", children = [\n  { size = 0.5 },\n  { app = \"pickle\", size = 0.5 },\n] }",
+        ));
+    }
+    #[test]
+    fn s1_c3() {
+        let e = only_t2_dropped(&t2(&T2_BUILTIN.replace("h_tiles", "grid")));
+        println!("C3: {e}");
+    }
+    #[test]
+    fn s1_c4() {
+        let e = only_t2_dropped(&t2("builtin = { layout = \"h_tiles\", children = [] }"));
+        println!("C4: {e}");
+    }
+    #[test]
+    fn s1_c5() {
+        let apps = "[apps]\na = { macos = \"a\" }\nb = { macos = \"b\" }\nc = { macos = \"c\" }\nd = { macos = \"d\" }\ne = { macos = \"e\" }\nf = { macos = \"f\" }\n";
+        let tab = |name: &str, key: &str, tree: &str| {
+            format!(
+                "\n[[tabs]]\nname = \"{name}\"\nhotkey = \"Ctrl+Alt+{key}\"\nfocus = \"a\"\nbuiltin = {tree}\n"
+            )
+        };
+        let three = "{ layout = \"h_tiles\", children = [{ app = \"a\" }, { layout = \"v_tiles\", children = [{ app = \"b\" }, { layout = \"h_tiles\", children = [{ app = \"c\" }, { app = \"d\" }] }] }] }";
+        let four = "{ layout = \"h_tiles\", children = [{ app = \"a\" }, { layout = \"v_tiles\", children = [{ app = \"b\" }, { layout = \"h_tiles\", children = [{ app = \"c\" }, { layout = \"v_tiles\", children = [{ app = \"d\" }, { app = \"e\" }] }] }] }] }";
+        let five = "{ layout = \"h_tiles\", children = [{ app = \"a\" }, { layout = \"v_tiles\", children = [{ app = \"b\" }, { layout = \"h_tiles\", children = [{ app = \"c\" }, { layout = \"v_tiles\", children = [{ app = \"d\" }, { layout = \"h_tiles\", children = [{ app = \"e\" }, { app = \"f\" }] }] }] }] }] }";
+        let l = parse(
+            &format!(
+                "{apps}{}{}",
+                tab("three", "Digit1", three),
+                tab("other", "Digit2", "{ app = \"a\" }")
+            ),
+            hk,
+        );
+        assert!(l.errors.is_empty(), "{:?}", l.errors);
+        assert_eq!(names(&l), ["three", "other"]);
+        let l = parse(
+            &format!(
+                "{apps}{}{}",
+                tab("five", "Digit1", five),
+                tab("other", "Digit2", "{ app = \"a\" }")
+            ),
+            hk,
+        );
+        assert_eq!(names(&l), ["other"]);
+        assert_eq!(l.errors.len(), 1);
+        println!("C5: {}", l.errors[0]);
+        let l = parse(
+            &format!(
+                "{apps}{}{}",
+                tab("four", "Digit1", four),
+                tab("other", "Digit2", "{ app = \"a\" }")
+            ),
+            hk,
+        );
+        println!(
+            "C5 info: exactly 4 containers -> tabs {:?} errors {:?}",
+            names(&l),
+            l.errors
+        );
+    }
+    #[test]
+    fn s1_c6() {
+        let e = only_t2_dropped(&t2(
+            "builtin = { layout = \"h_tiles\", chidren = [\n  { app = \"muse\", size = 0.5 },\n  { app = \"pickle\", size = 0.5 },\n] }",
+        ));
+        assert!(e.to_string().contains("chidren"), "{e}");
+    }
+    #[test]
+    fn s1_c7() {
+        only_t2_dropped(&DEFAULT_TOML.replacen(
+            "hotkey = \"Ctrl+Alt+Digit2\"",
+            "hotkey = \"Ctrl+Alt+Digit2\"\nfcous = \"muse\"",
+            1,
+        ));
+    }
+    #[test]
+    fn s1_c8() {
+        only_t2_dropped(&t2(
+            "builtin = { layout = \"h_tiles\", children = [\n  { app = \"muse\", size = 0.5 },\n  { app = \"pickle\", size = \"big\" },\n] }",
+        ));
+    }
+    #[test]
+    fn s1_c9() {
+        only_t2_dropped(&t2(""));
+    }
+    #[test]
+    fn s1_c10() {
+        only_t2_dropped_name_empty();
+    }
+    fn only_t2_dropped_name_empty() {
+        let l = parse(
+            &DEFAULT_TOML.replacen(&format!("name = \"{T2}\""), "name = \"\"", 1),
+            hk,
+        );
+        assert_eq!(names(&l), [T1, T3]);
+        assert_eq!(l.errors.len(), 1, "{:?}", l.errors);
+    }
+    #[test]
+    fn s1_c11() {
+        let l = parse(
+            &DEFAULT_TOML.replacen(&format!("name = \"{T3}\""), &format!("name = \"{T1}\""), 1),
+            hk,
+        );
+        assert_eq!(names(&l), [T1, T2]);
+        assert_eq!(l.errors.len(), 1);
+        assert!(matches!(l.errors[0], ConfigError::BadName { .. }));
+    }
+    #[test]
+    fn s1_c12() {
+        let mut text = "[apps]\nslack = { macos = \"s\" }\n".to_string();
+        for (i, d) in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
+            .iter()
+            .enumerate()
+        {
+            text.push_str(&format!("\n[[tabs]]\nname = \"t{}\"\nhotkey = \"Ctrl+Alt+Digit{d}\"\nfocus = \"slack\"\nbuiltin = {{ app = \"slack\" }}\n", i + 1));
+        }
+        let l = parse(&text, hk);
+        assert_eq!(
+            names(&l),
+            (1..=9).map(|i| format!("t{i}")).collect::<Vec<_>>()
+        );
+        assert_eq!(l.errors, [ConfigError::TooManyTabs { tab: "t10".into() }]);
+    }
+    #[test]
+    fn s1_c13() {
+        whole_file_default(&DEFAULT_TOML.replacen("[apps]", "accordian_padding = 30\n\n[apps]", 1));
+    }
+    #[test]
+    fn s1_c14() {
+        for p in ["101", "-1"] {
+            whole_file_default(&DEFAULT_TOML.replacen(
+                "accordion_padding = 30",
+                &format!("accordion_padding = {p}"),
+                1,
+            ));
+        }
+        for (p, v) in [("0", 0.), ("100", 100.)] {
+            let l = parse(
+                &DEFAULT_TOML.replacen(
+                    "accordion_padding = 30",
+                    &format!("accordion_padding = {p}"),
+                    1,
+                ),
+                hk,
+            );
+            assert!(l.errors.is_empty());
+            assert_eq!(l.config.accordion_padding, v);
+        }
+        let line = DEFAULT_TOML
+            .lines()
+            .find(|l| l.starts_with("accordion_padding"))
+            .unwrap();
+        let l = parse(&DEFAULT_TOML.replacen(&format!("{line}\n"), "", 1), hk);
+        assert!(l.errors.is_empty());
+        assert_eq!(l.config.accordion_padding, 30.);
+    }
+    #[test]
+    fn s1_c15() {
+        let apps_only = DEFAULT_TOML.split("[[tabs]]").next().unwrap().to_string();
+        assert!(!apps_only.contains("[[tabs]]"));
+        whole_file_default(&apps_only);
+        let e = whole_file_default(include_str!("testdata/v3_default.toml"));
+        println!("C15 v3: {:?}", e);
+    }
+    #[test]
+    fn s1_c16() {
+        let tab3 = "builtin = { layout = \"h_tiles\", children = [\n  { app = \"muse\", size = 0.4 },\n  { app = \"chrome\", size = 0.6 },\n] }";
+        let text = DEFAULT_TOML.replacen(tab3, "builtin = { layout = \"h_tiles\", children = [ { layout = \"v_tiles\", size = 0.4, children = [{ app = \"muse\", size = 0.9 }] }, { app = \"chrome\", size = 0.6 } ] }", 1);
+        assert_ne!(text, DEFAULT_TOML);
+        let l = parse(&text, hk);
+        assert!(l.errors.is_empty(), "{:?}", l.errors);
+        assert_eq!(
+            l.config.tabs[2].builtin,
+            Some(Node::Container {
+                kind: Kind::Tiles,
+                dir: Dir::H,
+                children: vec![
+                    (Node::App("muse".into()), 0.4),
+                    (Node::App("chrome".into()), 0.6)
+                ]
+            })
+        );
+        let tab1 = "builtin = { layout = \"h_tiles\", children = [\n  { app = \"slack\", size = 0.52 },\n  { app = \"pickle\", size = 0.48 },\n] }";
+        let text = DEFAULT_TOML.replacen(
+            tab1,
+            "builtin = { layout = \"h_tiles\", children = [ { app = \"slack\" } ] }",
+            1,
+        );
+        assert_ne!(text, DEFAULT_TOML);
+        let l = parse(&text, hk);
+        assert!(l.errors.is_empty(), "{:?}", l.errors);
+        assert_eq!(l.config.tabs[0].builtin, Some(Node::App("slack".into())));
+    }
+    #[test]
+    fn s1_c17() {
+        only_t2_dropped(&t2(
+            "builtin = { layout = \"h_tiles\", children = [{ app = \"muse\" }, { layout = \"v_tiles\", children = [{ app = \"pickle\" }, { app = \"muse\" }] }] }",
+        ));
+    }
+
+    // ---- 01-core 설정 ----
+    #[test]
+    fn c01_1() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("x").join("config.toml");
+        let l = load_or_create(&p, hk);
+        let text = fs::read_to_string(&p).unwrap();
+        assert_eq!(text, DEFAULT_TOML);
+        assert!(l.errors.is_empty());
+        assert_eq!(l.config.accordion_padding, 30.);
+        assert_eq!(l.config.apps.len(), 4);
+        assert!(l.config.tabs.iter().all(|t| t.external.is_none()));
+        assert!(text.contains("# external = "));
+    }
+    #[test]
+    fn c01_2() {
+        whole_file_default("[[tabs]\nname = ");
+    }
+    #[test]
+    fn c01_4() {
+        let e = only_t2_dropped(&DEFAULT_TOML.replacen(
+            "{ app = \"muse\", size = 0.5 }",
+            "{ app = \"teams\", size = 0.5 }",
+            1,
+        ));
+        assert!(e.to_string().contains("teams"));
+    }
+    #[test]
+    fn c01_5() {
+        let t = DEFAULT_TOML
+            .replacen(
+                "{ app = \"slack\", size = 0.52 }",
+                "{ app = \"slack\", size = 0.001 }",
+                1,
+            )
+            .replacen(
+                "{ app = \"pickle\", size = 0.48 }",
+                "{ app = \"pickle\", size = 5.0 }",
+                1,
+            )
+            .replacen("{ app = \"muse\", size = 0.4 }", "{ app = \"muse\" }", 1)
+            .replacen(
+                "{ app = \"chrome\", size = 0.6 }",
+                "{ app = \"chrome\" }",
+                1,
+            );
+        let l = parse(&t, hk);
+        assert!(l.errors.is_empty(), "{:?}", l.errors);
+        assert_eq!(names(&l), [T1, T2, T3]);
+    }
+    #[test]
+    fn c01_6() {
+        let t = DEFAULT_TOML
+            .replacen(
+                "{ app = \"slack\", size = 0.52 }",
+                "{ app = \"slack\", size = 0 }",
+                1,
+            )
+            .replacen(
+                "{ app = \"muse\", size = 0.4 }",
+                "{ app = \"muse\", size = -0.5 }",
+                1,
+            );
+        let l = parse(&t, hk);
+        assert_eq!(names(&l), [T2]);
+        assert_eq!(l.errors.len(), 2);
+        assert!(
+            l.errors
+                .iter()
+                .all(|e| matches!(e, ConfigError::BadSize { .. }))
+        );
+    }
+    #[test]
+    fn c01_7() {
+        let t = DEFAULT_TOML.replacen("focus = \"slack\"", "focus = \"chrome\"", 1);
+        let l = parse(&t, hk);
+        assert_eq!(names(&l), [T2, T3]);
+        assert_eq!(l.errors.len(), 1);
+    }
+    #[test]
+    fn c01_8() {
+        let t = DEFAULT_TOML
+            .replacen("\"Ctrl+Alt+Digit1\"", "\"Ctrl+Alt+\"", 1)
+            .replacen("\"Ctrl+Alt+Digit2\"", "\"Ctrl+Alt+Foo\"", 1);
+        let l = parse(&t, hk);
+        assert_eq!(names(&l), [T3]);
+        assert_eq!(l.errors.len(), 2, "{:?}", l.errors);
+        assert!(hk("Ctrl+Alt+Digit1"));
+    }
+    #[test]
+    fn c01_9() {
+        let t = DEFAULT_TOML.replacen("\"Ctrl+Alt+Digit3\"", "\"Ctrl+Alt+Digit1\"", 1);
+        let l = parse(&t, hk);
+        assert_eq!(names(&l), [T1, T2]);
+        assert_eq!(l.errors, [ConfigError::DuplicateHotkey { tab: T3.into() }]);
+    }
+    #[test]
+    fn c01_10() {
+        only_t2_dropped(&DEFAULT_TOML.replacen(
+            "{ app = \"pickle\", size = 0.5 }",
+            "{ app = \"muse\", size = 0.5 }",
+            1,
+        ));
+    }
+    #[test]
+    fn c01_11() {
+        let t = DEFAULT_TOML
+            .replace("focus = \"slack\"", "focus = \"chrome\"")
+            .replace("focus = \"muse\"", "focus = \"slack\"");
+        whole_file_default(&t);
     }
 }

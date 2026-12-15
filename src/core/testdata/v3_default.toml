@@ -1,0 +1,30 @@
+# Pairdesk 설정. 바꾼 뒤 앱을 다시 켜면 적용된다.
+[apps]
+slack  = { macos = "com.tinyspeck.slackmacgap" }
+chrome = { macos = "com.google.Chrome" }
+muse   = { macos = "com.meta.endo" }
+pickle = { macos = "com.pickle.desktop" }
+
+[[presets]]
+name = "Slack – 피클"
+hotkey = "Ctrl+Alt+Digit1"
+left = "slack"
+right = "pickle"
+split = 0.52
+focus = "slack"
+
+[[presets]]
+name = "뮤즈 – 피클"
+hotkey = "Ctrl+Alt+Digit2"
+left = "muse"
+right = "pickle"
+split = 0.5
+focus = "muse"
+
+[[presets]]
+name = "뮤즈 – 크롬"
+hotkey = "Ctrl+Alt+Digit3"
+left = "muse"
+right = "chrome"
+split = 0.4
+focus = "muse"

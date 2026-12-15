@@ -180,7 +180,17 @@ pub fn layout(root: &Node, area: Rect, padding: f64, mins: &dyn Fn(&str) -> MinS
 
 /// 길이 `len`을 비중 `weights`대로 누적 반올림해 나눈 길이들(4.2: bₖ = floor(L·Σs/Σs + 0.5), 마지막 = L).
 fn split_lengths(len: f64, weights: &[f64]) -> Vec<f64> {
-    let total: f64 = weights.iter().sum();
+    let mut total: f64 = weights.iter().sum();
+    // 아주 큰 size는 곱이 넘치므로 가장 큰 값으로 나눠 쓴다(보통 값은 그대로 계산해 3판과 같은 결과).
+    let scaled: Vec<f64>;
+    let weights = if (len * total).is_finite() {
+        weights
+    } else {
+        let max = weights.iter().copied().fold(0.0, f64::max);
+        scaled = weights.iter().map(|w| w / max).collect();
+        total = scaled.iter().sum();
+        &scaled
+    };
     let mut out = Vec::with_capacity(weights.len());
     let mut acc = 0.0;
     let mut prev = 0.0;
@@ -197,11 +207,13 @@ fn split_lengths(len: f64, weights: &[f64]) -> Vec<f64> {
     out
 }
 
-/// tiles 한 줄 조정(4.3). (시작 오프셋, 길이, 최소로 고정됐는지)를 돌려준다.
+/// tiles 한 줄 조정(4.3). (시작 오프셋, 길이, 경고할 만큼 최소 때문에 조정됐는지)를 돌려준다.
+/// 칸은 최소에 정확히 맞추되, 허용 오차(2 pt) 안의 차이는 경고하지 않는다.
 fn line(len: f64, weights: &[f64], mins: &[f64]) -> Vec<(f64, f64, bool)> {
     let n = weights.len();
     let sum_m: f64 = mins.iter().sum();
     if sum_m > len && n > 1 {
+        let warn = sum_m - len > TOLERANCE;
         // 다 안 들어감: 모두 최소 크기, 겹침을 고르게 나눈다.
         let ov = (sum_m - len) / (n - 1) as f64;
         let mut start = 0.0;
@@ -211,11 +223,12 @@ fn line(len: f64, weights: &[f64], mins: &[f64]) -> Vec<(f64, f64, bool)> {
             .map(|(k, &m)| {
                 let s = start - k as f64 * ov;
                 start += m;
-                (s, m, true)
+                (s, m, warn)
             })
             .collect();
     }
     let mut fixed: Vec<Option<f64>> = vec![None; n];
+    let mut warn = vec![false; n];
     let mut lens = vec![0.0; n];
     for _ in 0..=n {
         let free: Vec<usize> = (0..n).filter(|&k| fixed[k].is_none()).collect();
@@ -233,6 +246,7 @@ fn line(len: f64, weights: &[f64], mins: &[f64]) -> Vec<(f64, f64, bool)> {
             break;
         }
         for k in newly {
+            warn[k] = mins[k] > lens[k] + TOLERANCE;
             fixed[k] = Some(mins[k]);
             lens[k] = mins[k];
         }
@@ -242,7 +256,7 @@ fn line(len: f64, weights: &[f64], mins: &[f64]) -> Vec<(f64, f64, bool)> {
         .map(|k| {
             let s = start;
             start += lens[k];
-            (s, lens[k], fixed[k].is_some())
+            (s, lens[k], warn[k])
         })
         .collect()
 }
@@ -599,6 +613,44 @@ mod tests {
         assert!(out.iter().all(|s| !s.overflow_w && !s.overflow_h));
     }
 
+    #[test] // 코드 리뷰: 1pt 차이는 경고하지 않는다(칸은 최소에 맞춤)
+    fn within_tolerance_min_is_not_warned() {
+        let area = Rect { w: 1439., ..A };
+        let out = layout(
+            &pair("l", "r", 0.5, 0.5),
+            area,
+            30.,
+            &mins(&[("r", 720., 0.)]),
+        );
+        assert_eq!(
+            out.iter().map(|s| s.rect.w).collect::<Vec<_>>(),
+            vec![719., 720.]
+        );
+        assert!(out.iter().all(|s| !s.overflow_w), "{out:?}");
+        let out = layout(
+            &pair("l", "r", 0.5, 0.5),
+            A,
+            30.,
+            &mins(&[("l", 700., 0.), ("r", 653., 0.)]),
+        );
+        assert!(out.iter().all(|s| !s.overflow_w), "합이 1pt 넘침: {out:?}");
+    }
+
+    #[test] // 코드 리뷰: 아주 큰 size도 좌표가 유한하다
+    fn huge_sizes_stay_finite() {
+        let out = layout(&pair("l", "r", 1e306, 1e306), A, 30., &none);
+        assert_eq!(
+            rects(&out),
+            vec![r(3440., 530., 676., 849.), r(4116., 530., 676., 849.)]
+        );
+        let out = layout(&pair("l", "r", 1e308, 1e308), A, 30., &none);
+        assert!(
+            out.iter()
+                .all(|s| s.rect.w.is_finite() && s.rect.x.is_finite()),
+            "{out:?}"
+        );
+    }
+
     #[test]
     fn vertical_overflow_on_builtin() {
         let node = v(vec![(app("pickle"), 1.), (app("chrome"), 1.)]);
@@ -686,6 +738,522 @@ mod tests {
         assert_eq!(
             apps(&node.map_apps(&|a| format!("id.{a}"))),
             vec!["id.chrome", "id.pickle", "id.muse", "id.slack"]
+        );
+    }
+}
+
+#[cfg(test)]
+mod eval_stage1 {
+    use super::*;
+    use std::collections::HashMap;
+    const A: Rect = Rect {
+        x: 3440.,
+        y: 530.,
+        w: 1352.,
+        h: 849.,
+    };
+    fn r(x: f64, y: f64, w: f64, h: f64) -> Rect {
+        Rect { x, y, w, h }
+    }
+    fn app(a: &str) -> Node {
+        Node::App(a.into())
+    }
+    fn h(c: Vec<(Node, f64)>) -> Node {
+        Node::Container {
+            kind: Kind::Tiles,
+            dir: Dir::H,
+            children: c,
+        }
+    }
+    fn v(c: Vec<(Node, f64)>) -> Node {
+        Node::Container {
+            kind: Kind::Tiles,
+            dir: Dir::V,
+            children: c,
+        }
+    }
+    fn none(_: &str) -> MinSize {
+        MinSize::default()
+    }
+    fn q1() -> impl Fn(&str) -> MinSize {
+        let m: HashMap<&str, MinSize> = [
+            ("slack", (694., 400.)),
+            ("chrome", (620., 652.)),
+            ("muse", (480., 512.)),
+            ("pickle", (375., 600.)),
+        ]
+        .into_iter()
+        .map(|(k, (w, h))| (k, MinSize { w, h }))
+        .collect();
+        move |a: &str| m.get(a).copied().unwrap_or_default()
+    }
+    fn mm(p: &[(&'static str, f64, f64)]) -> impl Fn(&str) -> MinSize {
+        let m: HashMap<String, MinSize> = p
+            .iter()
+            .map(|(a, w, h)| (a.to_string(), MinSize { w: *w, h: *h }))
+            .collect();
+        move |a: &str| m.get(a).copied().unwrap_or_default()
+    }
+    fn rects(s: &[Slot]) -> Vec<Rect> {
+        s.iter().map(|s| s.rect).collect()
+    }
+
+    #[test]
+    fn t1() {
+        assert_eq!(
+            rects(&layout(
+                &h(vec![(app("a"), 1.), (app("b"), 1.), (app("c"), 1.)]),
+                A,
+                30.,
+                &none
+            )),
+            vec![
+                r(3440., 530., 451., 849.),
+                r(3891., 530., 450., 849.),
+                r(4341., 530., 451., 849.)
+            ]
+        );
+    }
+    #[test]
+    fn t2() {
+        assert_eq!(
+            rects(&layout(
+                &h(vec![(app("muse"), 2.), (app("chrome"), 3.)]),
+                A,
+                30.,
+                &none
+            )),
+            vec![r(3440., 530., 541., 849.), r(3981., 530., 811., 849.)]
+        );
+    }
+    #[test]
+    fn t3() {
+        assert_eq!(
+            rects(&layout(
+                &h(vec![(app("slack"), 1.), (app("pickle"), 3.)]),
+                A,
+                30.,
+                &none
+            )),
+            vec![r(3440., 530., 338., 849.), r(3778., 530., 1014., 849.)]
+        );
+    }
+    #[test]
+    fn t4() {
+        assert_eq!(
+            rects(&layout(
+                &v(vec![(app("a"), 1.), (app("b"), 1.)]),
+                A,
+                30.,
+                &none
+            )),
+            vec![r(3440., 530., 1352., 425.), r(3440., 955., 1352., 424.)]
+        );
+    }
+    #[test]
+    fn t5() {
+        assert_eq!(
+            rects(&layout(
+                &h(vec![
+                    (app("muse"), 0.4),
+                    (v(vec![(app("pickle"), 1.), (app("chrome"), 1.)]), 0.6)
+                ]),
+                A,
+                30.,
+                &none
+            )),
+            vec![
+                r(3440., 530., 541., 849.),
+                r(3981., 530., 811., 425.),
+                r(3981., 955., 811., 424.)
+            ]
+        );
+    }
+    #[test]
+    fn t6() {
+        assert_eq!(
+            rects(&layout(
+                &h(vec![(app("a"), 0.5), (app("b"), 0.5)]),
+                r(100.5, 30.25, 1001.5, 800.),
+                30.,
+                &none
+            )),
+            vec![r(100.5, 30.25, 501., 800.), r(601.5, 30.25, 500.5, 800.)]
+        );
+    }
+
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            self.0 >> 33
+        }
+        fn range(&mut self, lo: i64, hi: i64) -> i64 {
+            lo + (self.next() % ((hi - lo + 1) as u64)) as i64
+        }
+        fn unit(&mut self) -> f64 {
+            (self.next() % 1_000_000 + 1) as f64 / 1_000_000.
+        }
+    }
+    fn gen_tree(rng: &mut Lcg, depth: usize, id: &mut usize) -> Node {
+        let n = rng.range(2, 5) as usize;
+        let dir = if rng.next().is_multiple_of(2) {
+            Dir::H
+        } else {
+            Dir::V
+        };
+        let mut c = vec![];
+        for _ in 0..n {
+            let s = rng.unit() * 10.;
+            if depth > 1 && rng.next().is_multiple_of(3) {
+                c.push((gen_tree(rng, depth - 1, id), s));
+            } else {
+                *id += 1;
+                c.push((app(&format!("x{id}")), s));
+            }
+        }
+        Node::Container {
+            kind: Kind::Tiles,
+            dir,
+            children: c,
+        }
+    }
+    fn reference(n: &Node, cell: Rect, out: &mut Vec<Rect>) {
+        match n {
+            Node::App(_) => out.push(cell),
+            Node::Container { dir, children, .. } => {
+                let total: f64 = children.iter().map(|c| c.1).sum();
+                let (a, l) = if *dir == Dir::H {
+                    (cell.x, cell.w)
+                } else {
+                    (cell.y, cell.h)
+                };
+                let mut acc = 0.;
+                let mut prev = a;
+                for (k, (c, s)) in children.iter().enumerate() {
+                    acc += s;
+                    let b = if k + 1 == children.len() {
+                        a + l
+                    } else {
+                        a + (l * acc / total + 0.5).floor()
+                    };
+                    let sub = if *dir == Dir::H {
+                        Rect {
+                            x: prev,
+                            w: b - prev,
+                            ..cell
+                        }
+                    } else {
+                        Rect {
+                            y: prev,
+                            h: b - prev,
+                            ..cell
+                        }
+                    };
+                    reference(c, sub, out);
+                    prev = b;
+                }
+            }
+        }
+    }
+    #[test]
+    fn t7_random() {
+        let mut rng = Lcg(0x5eed);
+        for i in 0..1500 {
+            let depth = rng.range(1, 4) as usize;
+            let mut id = 0;
+            let tree = gen_tree(&mut rng, depth, &mut id);
+            let area = r(
+                rng.range(-4000, 4000) as f64,
+                rng.range(-4000, 4000) as f64,
+                rng.range(400, 4000) as f64,
+                rng.range(400, 4000) as f64,
+            );
+            let got = rects(&layout(&tree, area, 30., &none));
+            let mut want = vec![];
+            reference(&tree, area, &mut want);
+            assert_eq!(got, want, "case {i}");
+            let sum: f64 = got.iter().map(|q| q.w * q.h).sum();
+            assert_eq!(sum, area.w * area.h, "area case {i}");
+            for (p, q) in got.iter().enumerate() {
+                assert!(
+                    q.x >= area.x
+                        && q.y >= area.y
+                        && q.x + q.w <= area.x + area.w
+                        && q.y + q.h <= area.y + area.h,
+                    "inside {i}"
+                );
+                for s in &got[p + 1..] {
+                    let ox = (q.x + q.w).min(s.x + s.w) - q.x.max(s.x);
+                    let oy = (q.y + q.h).min(s.y + s.h) - q.y.max(s.y);
+                    assert!(ox <= 0. || oy <= 0., "overlap {i}");
+                }
+            }
+        }
+    }
+    #[test]
+    fn t8_full_range() {
+        let mut bad = vec![];
+        for w in 1000..=2000 {
+            for k in 1..=99 {
+                let s = k as f64 / 100.;
+                let t = (100 - k) as f64 / 100.;
+                let out = layout(
+                    &h(vec![(app("a"), s), (app("b"), t)]),
+                    Rect { w: w as f64, ..A },
+                    30.,
+                    &none,
+                );
+                let want = (w as f64 * s + 0.5).floor();
+                if out[0].rect.w != want {
+                    bad.push((w, k, out[0].rect.w, want));
+                }
+            }
+        }
+        assert!(
+            bad.is_empty(),
+            "{} mismatches, first {:?}",
+            bad.len(),
+            &bad[..bad.len().min(10)]
+        );
+    }
+    #[test]
+    fn l3_two_leaf_props() {
+        for w in 1000..=2000 {
+            for k in 20..=80 {
+                let s = k as f64 / 100.;
+                let o = layout(
+                    &h(vec![(app("a"), s), (app("b"), 1. - s)]),
+                    Rect { w: w as f64, ..A },
+                    30.,
+                    &none,
+                );
+                assert_eq!(o[0].rect.w + o[1].rect.w, w as f64);
+                assert_eq!(o[1].rect.x, o[0].rect.x + o[0].rect.w);
+                assert!(o[0].rect.h == 849. && o[1].rect.h == 849.);
+            }
+        }
+    }
+    #[test]
+    fn m1() {
+        let m = q1();
+        assert_eq!(
+            min_size(&v(vec![(app("pickle"), 1.), (app("chrome"), 1.)]), 30., &m),
+            MinSize { w: 620., h: 1252. }
+        );
+        assert_eq!(
+            min_size(
+                &h(vec![
+                    (app("muse"), 1.),
+                    (v(vec![(app("pickle"), 1.), (app("chrome"), 1.)]), 1.)
+                ]),
+                30.,
+                &m
+            ),
+            MinSize { w: 1100., h: 1252. }
+        );
+        let m2 = |a: &str| {
+            if a == "slack" {
+                MinSize::default()
+            } else {
+                m(a)
+            }
+        };
+        assert_eq!(
+            min_size(&h(vec![(app("muse"), 1.), (app("slack"), 1.)]), 30., &m2),
+            MinSize { w: 480., h: 512. }
+        );
+    }
+    #[test]
+    fn m2() {
+        let o = layout(
+            &h(vec![(app("a"), 1.), (app("b"), 1.), (app("c"), 1.)]),
+            A,
+            30.,
+            &mm(&[("a", 600., 0.), ("b", 380., 0.)]),
+        );
+        assert_eq!(
+            rects(&o),
+            vec![
+                r(3440., 530., 600., 849.),
+                r(4040., 530., 380., 849.),
+                r(4420., 530., 372., 849.)
+            ]
+        );
+        assert!(o.iter().any(|s| s.overflow_w));
+        assert!(o.iter().all(|s| !s.overflow_h));
+    }
+    #[test]
+    fn m3() {
+        let o = layout(
+            &h(vec![(app("a"), 0.2), (app("b"), 0.3), (app("c"), 0.5)]),
+            A,
+            30.,
+            &mm(&[("a", 600., 0.)]),
+        );
+        assert_eq!(
+            rects(&o),
+            vec![
+                r(3440., 530., 600., 849.),
+                r(4040., 530., 282., 849.),
+                r(4322., 530., 470., 849.)
+            ]
+        );
+    }
+    #[test]
+    fn m4() {
+        let o = layout(
+            &h(vec![(app("a"), 1.), (app("b"), 1.), (app("c"), 1.)]),
+            A,
+            30.,
+            &mm(&[("a", 500., 0.), ("b", 500., 0.), ("c", 500., 0.)]),
+        );
+        assert_eq!(
+            o.iter().map(|s| (s.rect.x, s.rect.w)).collect::<Vec<_>>(),
+            vec![(3440., 500.), (3866., 500.), (4292., 500.)]
+        );
+        assert!(
+            o.iter()
+                .all(|s| s.rect.x >= 3440. && s.rect.x + s.rect.w <= 4792.)
+        );
+    }
+    #[test]
+    fn m5_random() {
+        let mut rng = Lcg(42);
+        let mut cases = 0;
+        while cases < 1000 {
+            let n = rng.range(2, 5) as usize;
+            let ms: Vec<f64> = (0..n)
+                .map(|_| rng.range(100, 1352) as f64 + rng.unit())
+                .collect();
+            if ms.iter().sum::<f64>() <= 1352. {
+                continue;
+            }
+            cases += 1;
+            let names: Vec<String> = (0..n).map(|i| format!("a{i}")).collect();
+            let tree = h(names.iter().map(|a| (app(a), rng.unit() * 10.)).collect());
+            let mp: HashMap<String, MinSize> = names
+                .iter()
+                .cloned()
+                .zip(ms.iter().map(|w| MinSize { w: *w, h: 0. }))
+                .collect();
+            let o = layout(&tree, A, 30., &|a: &str| mp[a]);
+            let ov = (ms.iter().sum::<f64>() - 1352.) / (n - 1) as f64;
+            for k in 0..n {
+                assert_eq!(o[k].app, names[k]);
+                assert_eq!(o[k].rect.w, ms[k]);
+            }
+            assert_eq!(o[0].rect.x, 3440.);
+            assert!((o[n - 1].rect.x + o[n - 1].rect.w - 4792.).abs() < 1e-9);
+            for k in 1..n {
+                let lap = o[k - 1].rect.x + o[k - 1].rect.w - o[k].rect.x;
+                assert!((lap - ov).abs() < 1e-9, "lap {lap} ov {ov}");
+            }
+        }
+    }
+    #[test]
+    fn m6() {
+        let o = layout(
+            &v(vec![(app("muse"), 1.), (app("slack"), 1.)]),
+            A,
+            30.,
+            &q1(),
+        );
+        assert_eq!(
+            rects(&o),
+            vec![r(3440., 530., 1352., 512.), r(3440., 979., 1352., 400.)]
+        );
+        assert!(o.iter().any(|s| s.overflow_h));
+        assert!(o.iter().all(|s| !s.overflow_w));
+    }
+    #[test]
+    fn m7() {
+        let o = layout(
+            &v(vec![(app("pickle"), 1.), (app("a"), 1.)]),
+            A,
+            30.,
+            &mm(&[("pickle", 0., 600.)]),
+        );
+        assert_eq!(
+            rects(&o),
+            vec![r(3440., 530., 1352., 600.), r(3440., 1130., 1352., 249.)]
+        );
+    }
+    #[test]
+    fn m8() {
+        let o = layout(
+            &h(vec![
+                (app("muse"), 0.4),
+                (v(vec![(app("pickle"), 1.), (app("chrome"), 1.)]), 0.6),
+            ]),
+            A,
+            30.,
+            &q1(),
+        );
+        assert_eq!(
+            rects(&o),
+            vec![
+                r(3440., 530., 541., 849.),
+                r(3981., 530., 811., 600.),
+                r(3981., 727., 811., 652.)
+            ]
+        );
+        assert!(o.iter().any(|s| s.overflow_h));
+        assert!(o.iter().all(|s| !s.overflow_w));
+    }
+    #[test]
+    fn c16_coords() {
+        // config 정규화 결과(muse .4, chrome .6)와 (slack) 단독 루트
+        assert_eq!(
+            rects(&layout(
+                &h(vec![(app("muse"), 0.4), (app("chrome"), 0.6)]),
+                A,
+                30.,
+                &none
+            )),
+            vec![r(3440., 530., 541., 849.), r(3981., 530., 811., 849.)]
+        );
+        assert_eq!(rects(&layout(&app("slack"), A, 30., &none)), vec![A]);
+    }
+}
+#[cfg(test)]
+mod eval_obs {
+    use super::*;
+    #[test]
+    fn unknown_min_in_full_overflow() {
+        let n = Node::Container {
+            kind: Kind::Tiles,
+            dir: Dir::H,
+            children: vec![
+                (Node::App("a".into()), 1.),
+                (Node::App("b".into()), 1.),
+                (Node::App("c".into()), 1.),
+            ],
+        };
+        let m = |a: &str| match a {
+            "a" => MinSize { w: 1000., h: 0. },
+            "c" => MinSize { w: 500., h: 0. },
+            _ => MinSize::default(),
+        };
+        let o = layout(
+            &n,
+            Rect {
+                x: 3440.,
+                y: 530.,
+                w: 1352.,
+                h: 849.,
+            },
+            30.,
+            &m,
+        );
+        println!(
+            "OBS {:?}",
+            o.iter()
+                .map(|s| (s.app.clone(), s.rect.x, s.rect.w))
+                .collect::<Vec<_>>()
         );
     }
 }

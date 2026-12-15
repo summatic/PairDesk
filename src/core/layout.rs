@@ -26,11 +26,6 @@ pub fn pick_target(screens: &[ScreenInfo]) -> Option<Rect> {
     Some(cocoa_to_ax(target.visible_cocoa, primary.frame_cocoa.h))
 }
 
-/// 실제 창이 목표보다 넓거나 높으면(허용 오차 초과) 넘친 것이다.
-pub fn overflows(target: Rect, actual: Rect) -> bool {
-    actual.w > target.w + TOLERANCE || actual.h > target.h + TOLERANCE
-}
-
 /// 네 값의 차이가 모두 허용 오차 이하인가 (R2).
 pub fn within_tolerance(a: Rect, b: Rect) -> bool {
     (a.x - b.x).abs() <= TOLERANCE

@@ -547,10 +547,11 @@ mod tests {
         fail_until: Option<Duration>,
         /// find_window 한 번에 걸리는 시간(AX 시간 초과 흉내).
         find_cost: Duration,
+        plus_w: f64,
     }
     impl Default for Sim {
         fn default() -> Self {
-            Sim { running: true, installed: true, appear_after: Some(ms(0)), appears_at: ms(0), kind: Kind::Window, frame: OFF, min_w: None, min_h: None, fail: None, unfull_after: Some(ms(400)), unfull_at: None, gap_while_unfull: false, opens_as: Kind::Window, fail_until: None, find_cost: ms(0) }
+            Sim { running: true, installed: true, appear_after: Some(ms(0)), appears_at: ms(0), kind: Kind::Window, frame: OFF, min_w: None, min_h: None, fail: None, unfull_after: Some(ms(400)), unfull_at: None, gap_while_unfull: false, opens_as: Kind::Window, fail_until: None, find_cost: ms(0), plus_w: 0. }
         }
     }
     #[derive(Clone, Debug, PartialEq)]
@@ -569,7 +570,7 @@ mod tests {
     }
     impl Fake {
         fn new() -> Self {
-            let apps = ["slack", "pickle", "muse", "chrome", "a", "b", "c"].iter().map(|a| (a.to_string(), Sim::default())).collect();
+            let apps = ["slack", "pickle", "muse", "chrome", "a", "b", "c", "d"].iter().map(|a| (a.to_string(), Sim::default())).collect();
             Fake { clock: Rc::new(FakeClock::default()), apps: RefCell::new(apps), calls: RefCell::new(vec![]), on_set_frame: RefCell::new(None) }
         }
         fn with(self, app: &str, f: impl FnOnce(&mut Sim)) -> Self {
@@ -668,7 +669,7 @@ mod tests {
             }
             let mut apps = self.apps.borrow_mut();
             let s = apps.get_mut(w).unwrap();
-            let actual = Rect { w: target.w.max(s.min_w.unwrap_or(0.)), h: target.h.max(s.min_h.unwrap_or(0.)), ..target };
+            let actual = Rect { w: target.w.max(s.min_w.unwrap_or(0.)) + s.plus_w, h: target.h.max(s.min_h.unwrap_or(0.)), ..target };
             s.frame = actual;
             Ok(actual)
         }
@@ -1327,4 +1328,213 @@ mod tests {
             assert_eq!(out, std::fs::read_to_string(path).unwrap());
         }
     }
+
+    // ================= 평가자 1단계 시험 =================
+    fn q1(f: Fake) -> Fake {
+        f.with("slack", |s| { s.min_w = Some(694.); s.min_h = Some(400.); })
+         .with("chrome", |s| { s.min_w = Some(620.); s.min_h = Some(652.); })
+         .with("muse", |s| { s.min_w = Some(480.); s.min_h = Some(512.); })
+         .with("pickle", |s| { s.min_w = Some(375.); s.min_h = Some(600.); })
+    }
+    fn a1tab() -> Job { tab_job(0, h(vec![(app("muse"), 1.), (app("pickle"), 1.), (app("chrome"), 1.)]), "pickle") }
+    fn go(f: &Fake, st: &mut Applier, j: &Job) -> Outcome { st.apply(f, f.clock.as_ref(), &CancelToken::never(), j) }
+    fn tail(f: &Fake, n: usize) -> Vec<(&'static str, String)> { let c = f.calls(); c[c.len() - n..].iter().map(|c| (c.m, c.app.clone())).collect() }
+    fn t(m: &'static str, a: &str) -> (&'static str, String) { (m, a.to_string()) }
+
+    #[test] fn e_a1() {
+        let f = Fake::new();
+        let o = go(&f, &mut Applier::new(), &a1tab());
+        for a in ["muse", "pickle", "chrome"] { assert_eq!((f.count("prepare", a), f.count("set_frame", a)), (1, 1), "{a}"); }
+        assert_eq!(f.set_frames("muse"), [r(3440., 530., 451., 849.)]);
+        assert_eq!(f.set_frames("pickle"), [r(3891., 530., 450., 849.)]);
+        assert_eq!(f.set_frames("chrome"), [r(4341., 530., 451., 849.)]);
+        assert_eq!(tail(&f, 4), [t("raise", "muse"), t("raise", "chrome"), t("raise", "pickle"), t("focus", "pickle")]);
+        assert!(o.warnings.is_empty());
+    }
+    #[test] fn e_a2() { let f = Fake::new(); go(&f, &mut Applier::new(), &a1tab()); assert_eq!(methods_for(&f, "slack").len(), 0); }
+    #[test] fn e_a3() {
+        let f = Fake::new().with("muse", |s| { s.running = false; s.appear_after = Some(ms(500)); }).with("chrome", |s| { s.running = false; s.appear_after = Some(ms(1250)); });
+        let o = go(&f, &mut Applier::new(), &a1tab());
+        assert_eq!((f.count("launch", "muse"), f.count("launch", "chrome")), (1, 1));
+        assert!(f.clock.sleeps.borrow().iter().all(|d| *d == ms(250)));
+        let mt = f.calls().into_iter().find(|c| c.m == "set_frame" && c.app == "muse").unwrap().t;
+        assert!(mt < ms(1250), "{mt:?}");
+        for a in ["muse", "pickle", "chrome"] { assert_eq!(f.count("set_frame", a), 1, "{a}"); }
+        assert!(o.warnings.is_empty(), "{:?}", o.warnings);
+        assert!(f.clock.now() <= ms(1500), "{:?}", f.clock.now());
+    }
+    #[test] fn e_a4() {
+        let started = std::time::Instant::now();
+        let mut f = Fake::new();
+        for a in ["slack", "muse", "pickle", "chrome"] { f = f.with(a, |s| { s.running = false; s.appear_after = None; }); }
+        let j = tab_job(0, h(vec![(app("slack"), 1.), (app("muse"), 1.), (app("pickle"), 1.), (app("chrome"), 1.)]), "slack");
+        let o = go(&f, &mut Applier::new(), &j);
+        assert!(f.clock.now() <= Duration::from_secs(10), "{:?}", f.clock.now());
+        assert_eq!(o.warnings, ["slack", "muse", "pickle", "chrome"].map(|a| Warning::NoWindowAfterLaunch(a.into())));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+    #[test] fn e_a5() {
+        let f = Fake::new().with("chrome", |s| { s.running = false; s.appear_after = Some(ms(2000)); });
+        let mail = Rc::new(Mailbox::new());
+        mail.submit(a1tab());
+        let (a, tok) = mail.try_take().unwrap();
+        let m2 = mail.clone();
+        let submitted = Rc::new(Cell::new(None));
+        let sub2 = submitted.clone();
+        let clk = f.clock.clone();
+        *f.clock.on_sleep.borrow_mut() = Some(Box::new(move || { if m2.is_idle() && clk.now() >= ms(500) { m2.submit(job(1)); sub2.set(Some(clk.now())); } }));
+        let mut st = Applier::new();
+        let oa = st.apply(&f, f.clock.as_ref(), &tok, &a);
+        assert!(oa.cancelled);
+        let at = submitted.get().unwrap();
+        assert!(f.clock.now() - at <= ms(250));
+        assert_eq!(f.count("set_frame", "muse"), 1, "뮤즈는 취소 전에 배치");
+        assert!(f.calls().iter().filter(|c| c.t >= at).all(|c| !matches!(c.m, "set_frame" | "raise" | "focus")));
+        assert_eq!(f.total("raise") + f.total("focus"), 0);
+        *f.clock.on_sleep.borrow_mut() = None;
+        f.clear();
+        let (b, tb) = mail.try_take().unwrap();
+        let ob = st.apply(&f, f.clock.as_ref(), &tb, &b);
+        assert!(!ob.cancelled && ob.tab_index == 0);
+        assert_eq!(tail(&f, 3), [t("raise", "pickle"), t("raise", "slack"), t("focus", "slack")]);
+    }
+    #[test] fn e_a6() {
+        let f = Fake::new().with("pickle", |s| s.kind = Kind::NoWindow);
+        let o = go(&f, &mut Applier::new(), &a1tab());
+        let raises: Vec<_> = f.calls().iter().filter(|c| c.m == "raise").map(|c| c.app.clone()).collect();
+        assert_eq!(raises, ["muse", "chrome"]);
+        assert_eq!(f.total("focus"), 0);
+        assert_eq!(o.warnings.iter().filter(|w| w.app() == "pickle").count(), 1);
+    }
+    #[test] fn e_a7() {
+        let f = Fake::new().with("a", |s| s.min_w = Some(600.)).with("b", |s| s.min_w = Some(380.));
+        let j = tab_job(0, h(vec![(app("a"), 1.), (app("b"), 1.), (app("c"), 1.)]), "a");
+        let mut st = Applier::new();
+        go(&f, &mut st, &j);
+        assert_eq!(frame_of(&f, "a"), r(3440., 530., 600., 849.)); println!("A7 a set_frames {:?} b {:?} c {:?}", f.set_frames("a"), f.set_frames("b"), f.set_frames("c"));
+        assert_eq!(frame_of(&f, "b"), r(4040., 530., 380., 849.));
+        assert_eq!(frame_of(&f, "c"), r(4420., 530., 372., 849.)); assert_eq!(f.set_frames("c").last(), Some(&r(4420., 530., 372., 849.)));
+        assert_eq!(f.set_frames("a").len(), 1);
+        f.clear(); go(&f, &mut st, &j); assert_eq!(f.total("set_frame"), 0);
+    }
+    #[test] fn e_a8() {
+        let f = Fake::new().with("a", |s| s.plus_w = 10.);
+        let j = tab_job(0, h(vec![(app("a"), 1.), (app("b"), 1.), (app("c"), 1.)]), "a");
+        go(&f, &mut Applier::new(), &j);
+        assert!(f.set_frames("a").len() <= 4, "{}", f.set_frames("a").len());
+        println!("A8 a set_frame count {}", f.set_frames("a").len());
+    }
+    #[test] fn e_a9() {
+        let f = q1(Fake::new());
+        let o = go(&f, &mut Applier::new(), &tab_job(0, v(vec![(app("muse"), 1.), (app("slack"), 1.)]), "muse"));
+        assert_eq!(frame_of(&f, "muse"), r(3440., 530., 1352., 512.)); assert_eq!(f.set_frames("muse").len(), 1); println!("A9 muse {:?} slack {:?}", f.set_frames("muse"), f.set_frames("slack"));
+        assert_eq!(f.set_frames("slack").last(), Some(&r(3440., 979., 1352., 400.)));
+        assert_eq!(tail(&f, 3), [t("raise", "slack"), t("raise", "muse"), t("focus", "muse")]);
+        assert!(o.warnings.iter().any(|w| matches!(w, Warning::OverflowHeight(_))));
+        assert!(o.warnings.iter().any(|w| w.message().starts_with("칸보다 높음(최소 높이)")));
+    }
+    #[test] fn e_a10() {
+        let f = Fake::new().with("muse", |s| s.min_w = Some(700.));
+        let mut st = Applier::new();
+        run(&f, &mut st, 3);
+        f.clear();
+        f.apps.borrow_mut().get_mut("muse").unwrap().frame = OFF;
+        go(&f, &mut st, &tab_job(0, h(vec![(app("muse"), 1.), (app("pickle"), 1.), (app("chrome"), 1.)]), "muse"));
+        assert_eq!(f.set_frames("muse"), [r(3440., 530., 700., 849.)]);
+        assert_eq!(f.set_frames("pickle").last(), Some(&r(4140., 530., 326., 849.)));
+        assert_eq!(f.set_frames("chrome").last(), Some(&r(4466., 530., 326., 849.)));
+        println!("A10 pickle {:?} chrome {:?}", f.set_frames("pickle"), f.set_frames("chrome"));
+    }
+    #[test] fn e_a11() {
+        let f = Fake::new().with("muse", |s| s.frame = r(3442., 532., 449., 851.)).with("pickle", |s| s.frame = r(3889., 528., 452., 847.)).with("chrome", |s| s.frame = r(4343., 530., 449., 849.));
+        go(&f, &mut Applier::new(), &a1tab());
+        assert_eq!((f.total("set_frame"), f.total("raise"), f.total("focus")), (0, 3, 1));
+    }
+    #[test] fn e_a12() {
+        let f = Fake::new().with("chrome", |s| s.fail = Some(("find_window", BackendError::NotResponding)));
+        let o = go(&f, &mut Applier::new(), &a1tab());
+        assert_eq!(o.warnings, [Warning::NotResponding("chrome".into())]);
+        assert_eq!(f.count("set_frame", "chrome") + f.count("raise", "chrome"), 0);
+        for a in ["muse", "pickle"] { assert_eq!((f.count("set_frame", a), f.count("raise", a)), (1, 1)); }
+        assert_eq!(f.count("focus", "pickle"), 1);
+    }
+    #[test] fn e_a13() {
+        let f = Fake::new().with("pickle", |s| { s.running = false; s.installed = false; });
+        let o = go(&f, &mut Applier::new(), &a1tab());
+        assert_eq!(o.warnings, [Warning::NotInstalled("pickle".into())]);
+        for m in ["find_window", "set_frame", "raise", "focus"] { assert_eq!(f.count(m, "pickle"), 0, "{m}"); }
+        assert_eq!((f.count("raise", "muse"), f.count("raise", "chrome"), f.total("focus")), (1, 1, 0));
+    }
+    #[test] fn e_a14() {
+        let f = Fake::new().with("pickle", |s| { s.kind = Kind::FullScreen; s.unfull_after = None; }).with("chrome", |s| { s.kind = Kind::Closed; s.appear_after = Some(ms(266)); });
+        let o = go(&f, &mut Applier::new(), &a1tab());
+        assert_eq!(f.count("exit_full_screen", "pickle"), 1);
+        assert!(o.warnings.contains(&Warning::FullScreen("pickle".into())));
+        assert_eq!(f.count("launch", "chrome"), 1);
+        assert_eq!(f.set_frames("chrome"), [r(4341., 530., 451., 849.)]);
+        let li = f.calls().iter().position(|c| c.m == "launch").unwrap();
+        let si = f.calls().iter().position(|c| c.m == "set_frame" && c.app == "chrome").unwrap();
+        assert!(li < si);
+        assert!(f.clock.now() <= Duration::from_secs(10));
+    }
+    #[test] fn e_a15() {
+        let f = Fake::new();
+        let mut st = Applier::new();
+        run(&f, &mut st, 1);
+        assert_eq!(f.set_frames("pickle"), [r(4143., 530., 649., 849.)]);
+        f.clear();
+        run(&f, &mut st, 2);
+        assert_eq!(f.set_frames("pickle"), [r(4116., 530., 676., 849.)]);
+        assert_eq!(methods_for(&f, "slack").len(), 0);
+    }
+    #[test] fn e_a16() {
+        let o = go(&Fake::new(), &mut Applier::new(), &a1tab());
+        assert_eq!((o.tab_index, o.warnings.len()), (0, 0));
+        let o = go(&Fake::new().with("chrome", |s| s.kind = Kind::NoWindow), &mut Applier::new(), &a1tab());
+        assert_eq!(o.warnings.iter().map(|w| w.app().to_string()).collect::<Vec<_>>(), ["chrome"]);
+    }
+    #[test] fn e_m9() {
+        let j = tab_job(0, h(vec![(app("a"), 0.5), (app("b"), 0.5)]), "a");
+        // (1) 800 기억
+        let f = Fake::new().with("a", |s| s.min_w = Some(800.));
+        let mut st = Applier::new(); go(&f, &mut st, &j); f.clear();
+        f.apps.borrow_mut().get_mut("a").unwrap().frame = OFF; f.apps.borrow_mut().get_mut("a").unwrap().min_w = None;
+        go(&f, &mut st, &j); assert_eq!(f.set_frames("a")[0].w, 800.);
+        // (2) 1400 기억 안 함
+        let f = Fake::new().with("a", |s| s.min_w = Some(1400.));
+        let mut st = Applier::new(); go(&f, &mut st, &j); f.clear();
+        f.apps.borrow_mut().get_mut("a").unwrap().frame = OFF; f.apps.borrow_mut().get_mut("a").unwrap().min_w = None;
+        go(&f, &mut st, &j); assert_eq!(f.set_frames("a")[0].w, 676.);
+        // (3) 높이 900 기억 안 함
+        let f = Fake::new().with("a", |s| s.min_h = Some(900.));
+        let mut st = Applier::new(); go(&f, &mut st, &j); f.clear();
+        f.apps.borrow_mut().get_mut("a").unwrap().frame = OFF; f.apps.borrow_mut().get_mut("a").unwrap().min_h = None;
+        go(&f, &mut st, &j); assert_eq!(f.set_frames("a")[0].h, 849.);
+    }
+    // ---- 01 세부 ----
+    #[test] fn e01_a3_launch_once() { let f = Fake::new().with("pickle", |s| { s.running = false; s.appear_after = None; }); run(&f, &mut Applier::new(), 1); assert_eq!(f.count("launch", "pickle"), 1); assert!(f.count("find_window", "pickle") <= 41); }
+    #[test] fn e01_a4_details() {
+        let f = Fake::new().with("slack", |s| s.kind = Kind::NoWindow); let o = run(&f, &mut Applier::new(), 1);
+        assert_eq!(f.count("exit_full_screen", "slack"), 0); assert!(f.clock.sleeps.borrow().iter().all(|d| *d == ms(250)));
+        assert!(!o.warnings[0].message().contains("전체 화면")); assert_eq!(f.count("raise", "pickle"), 1);
+    }
+    #[test] fn e01_a21_details() {
+        let f = Fake::new().with("chrome", |s| { s.kind = Kind::Closed; s.appear_after = Some(ms(266)); });
+        run(&f, &mut Applier::new(), 3);
+        let fw: Vec<_> = f.calls().iter().filter(|c| c.app == "chrome" && c.m == "find_window").map(|c| c.t).collect();
+        assert!(fw.windows(2).all(|w| w[1] - w[0] == ms(250)), "{fw:?}");
+        let c = f.calls(); let first_fw = c.iter().position(|c| c.app == "chrome" && c.m == "find_window").unwrap();
+        let l = c.iter().position(|c| c.app == "chrome" && c.m == "launch").unwrap(); assert_eq!(l, first_fw + 1);
+        assert_eq!(f.count("raise", "chrome"), 1);
+    }
+    #[test] fn e01_a22_details() { let f = Fake::new().with("slack", |s| { s.kind = Kind::FullScreen; s.unfull_after = None; }); run(&f, &mut Applier::new(), 1); assert_eq!(f.count("prepare", "slack"), 0); assert_eq!(f.count("raise", "pickle"), 1); }
+    #[test] fn e01_a23_details() {
+        let f = Fake::new().with("pickle", |s| { s.running = false; s.appear_after = Some(ms(500)); s.kind = Kind::FullScreen; });
+        run(&f, &mut Applier::new(), 1);
+        let p: Vec<_> = f.calls().into_iter().filter(|c| c.app == "pickle" && matches!(c.m, "launch" | "exit_full_screen" | "set_frame")).collect();
+        assert_eq!(p.iter().map(|c| c.m).collect::<Vec<_>>(), ["launch", "exit_full_screen", "set_frame"]);
+        assert!(p[2].t >= p[1].t + ms(400));
+    }
+    #[test] fn e01_a24_details() { let f = Fake::new().with("slack", |s| { s.kind = Kind::FullScreen; s.fail = Some(("exit_full_screen", BackendError::NotResponding)); }); run(&f, &mut Applier::new(), 1); assert_eq!(f.count("raise", "pickle"), 1); }
+    #[test] fn e01_a25_details() { let f = Fake::new().with("slack", |s| { s.kind = Kind::FullScreen; s.unfull_after = None; }).with("pickle", |s| s.kind = Kind::NoWindow); let o = run(&f, &mut Applier::new(), 1); assert_eq!(o.warnings[1].message(), "창을 찾지 못함 — 다른 데스크탑에 있을 수 있음"); }
 }
