@@ -58,6 +58,7 @@ pub fn run(args: &[String]) {
         "unfull" => unfull(&bundle),
         "listen" => listen(),
         "stack" => stack(&args[1..]),
+        "apply" => apply_spike(&bundle),
         "front" => front(args.get(1).is_some_and(|a| a == "notray")),
         _ => log("알 수 없는 실험"),
     }
@@ -409,6 +410,7 @@ fn press_loop(secs: u64, tray: &[&str], mut on: impl FnMut(usize) + 'static) {
     let mut items: Vec<MenuItem> = Vec::new();
     let mut icon = None;
     let start = Instant::now();
+    let mut ended = false;
     event_loop.run(move |event, _, flow| {
         let _keep = (&manager, &icon);
         *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(50));
@@ -438,8 +440,11 @@ fn press_loop(secs: u64, tray: &[&str], mut on: impl FnMut(usize) + 'static) {
             }
         }
         if start.elapsed() > Duration::from_secs(secs) {
-            log(&format!("{secs}초 경과, 종료"));
-            log("--- 끝");
+            if !ended {
+                ended = true;
+                log(&format!("{secs}초 경과, 종료"));
+                log("--- 끝");
+            }
             *flow = ControlFlow::Exit;
         }
     });
@@ -503,5 +508,73 @@ fn front(no_tray: bool) {
         let is_me = app.map(|a| a.processIdentifier()) == Some(me);
         let how = if n >= 10 { format!("메뉴 {}", n - 9) } else { format!("⌃⌥{n}") };
         log(&format!("{how}: 맨 앞 앱={id} 이 앱={is_me}"));
+    });
+}
+
+/// Task 5 실행 확인: `--spike apply <설정 파일>`. ⌃⌥N을 누르면 그 설정의 N번째 탭을 실제 backend로 적용하고
+/// 로그 항목(화면·앱 키·목표·실제·코드)과 경고를 기록한다. 시험용 앱(텍스트 편집기·미리보기)만 쓴다.
+fn apply_spike(path: &str) {
+    use crate::app::fronts::{Fronts, raise_order};
+    use crate::core::apply::{Applier, CancelToken, Job, SystemClock, screens_for_tab};
+    use crate::platform::macos::{backend::MacBackend, screens};
+    use objc2::MainThreadMarker;
+    use std::sync::{Arc, Mutex};
+
+    let Ok(text) = std::fs::read_to_string(path) else { return log("설정 파일을 읽지 못함") };
+    let loaded = crate::core::config::parse(&text, |_| true);
+    if !loaded.errors.is_empty() {
+        return log(&format!("설정 오류 {}개", loaded.errors.len()));
+    }
+    let config = loaded.config;
+    let applier = Arc::new(Mutex::new(Applier::new()));
+    let mut fronts = Fronts::default();
+    press_loop(1200, &[], move |n| {
+        if n == 4 {
+            // 진단: 시험 앱 창 상태(숫자·하위 역할만).
+            for (k, a) in &config.apps {
+                let Some(b) = a.macos.as_deref() else { continue };
+                let Some(r) = NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(b)).iter().next() else {
+                    log(&format!("상태 {k}: 실행 중 아님"));
+                    continue;
+                };
+                let el = Ax::app(r.processIdentifier());
+                let main = el.element("AXMainWindow").ok().flatten().map(|w| describe(&w));
+                log(&format!("상태 {k}: 숨김={} 창 수={:?} 주 창={}", r.isHidden(), el.count("AXWindows"), main.unwrap_or_else(|| "없음".into())));
+            }
+            return;
+        }
+        let Some(tab) = config.tabs.get(n - 1) else { return };
+        let mtm = MainThreadMarker::new().expect("메인 스레드");
+        let ids = |k: &str| config.apps.get(k).and_then(|a| a.macos.clone()).unwrap_or_default();
+        let (jobs, skipped) = screens_for_tab(tab, &screens::screens(mtm), &ids);
+        let placed: Vec<_> = jobs.iter().map(|j| j.screen).collect();
+        let (front_map, focus) = fronts.resolve(n - 1, tab, &placed);
+        let roots: Vec<_> = jobs.iter().map(|j| (j.screen, &j.root)).collect();
+        let tree_roots: Vec<_> = jobs.iter().map(|j| &j.root).collect();
+        let focus = crate::core::tree::focus_or_first(&tree_roots, &ids(&focus)).unwrap_or_default();
+        let job = Job {
+            tab_index: n - 1,
+            raise_order: raise_order(&roots, &front_map, &focus),
+            screens: jobs,
+            padding: config.accordion_padding,
+            focus,
+            skipped_external: skipped.then(|| tab.name.clone()),
+        };
+        // 번들 ID → 앱 키(기록에는 앱 키만).
+        let keys: Vec<(String, String)> = config.apps.iter().filter_map(|(k, a)| a.macos.clone().map(|b| (b, k.clone()))).collect();
+        let applier = applier.clone();
+        std::thread::spawn(move || {
+            let t = Instant::now();
+            let o = applier.lock().expect("잠금").apply(&MacBackend, &SystemClock::default(), &CancelToken::never(), &job);
+            let key = |b: &str| keys.iter().find(|(id, _)| id == b).map_or("?".to_string(), |(_, k)| k.clone());
+            for e in &o.log {
+                let a = e.actual.map_or("-".into(), |r| format!("{} {} {} {}", r.x, r.y, r.w, r.h));
+                log(&format!("탭{n} {} {} 목표 {} {} {} {} 실제 {a} {}", e.screen.code(), key(&e.app), e.target.x, e.target.y, e.target.w, e.target.h, e.code.unwrap_or("ok")));
+            }
+            for w in &o.warnings {
+                log(&format!("탭{n} 경고 {} {}", key(w.app()), w.code()));
+            }
+            log(&format!("탭{n} 끝 {}ms 취소={}", t.elapsed().as_millis(), o.cancelled));
+        });
     });
 }
