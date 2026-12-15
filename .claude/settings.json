@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/brainstorm-detect.py\"",
+            "statusMessage": "브레인스토밍 규칙 확인 중..."
+          }
+        ]
+      }
+    ]
+  }
+}
