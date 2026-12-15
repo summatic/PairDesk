@@ -1,0 +1,29 @@
+[package]
+name = "comm-tool"
+version = "0.1.0"
+edition = "2024"
+description = "Slack·Chrome·뮤즈·피클 창을 MacBook 화면에 짝지어 배치하는 메뉴 막대 앱"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+dirs = "7"
+tao = "0.38"
+tray-icon = "0.28"
+global-hotkey = "0.11"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"
+objc2-application-services = "0.3"
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = true
+strip = true
