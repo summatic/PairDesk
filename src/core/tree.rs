@@ -226,15 +226,17 @@ fn line(len: f64, weights: &[f64], mins: &[f64]) -> Vec<(f64, f64, bool)> {
     let sum_m: f64 = mins.iter().sum();
     if sum_m > len && n > 1 {
         let warn = sum_m - len > TOLERANCE;
-        // 다 안 들어감: 모두 최소 크기, 겹침을 고르게 나눈다.
-        let ov = (sum_m - len) / (n - 1) as f64;
-        let mut start = 0.0;
+        // 다 안 들어감: 모두 최소 크기. 시작은 앞 자식 최소 합을 비례로 줄여(마지막 자식이 끝에 닿게)
+        // 영역 안으로 자른다(최종 리뷰 1, 사용자 결정 2026-12-15). 자식 둘이면 3판 6.3과 같다.
+        let last = mins[n - 1];
+        let before = sum_m - last;
+        let c = if before > 0.0 { (len - last) / before } else { 0.0 };
+        let mut prefix = 0.0;
         return mins
             .iter()
-            .enumerate()
-            .map(|(k, &m)| {
-                let s = start - k as f64 * ov;
-                start += m;
+            .map(|&m| {
+                let s = (c * prefix).min(len - m).max(0.0);
+                prefix += m;
                 (s, m, warn)
             })
             .collect();
@@ -1167,11 +1169,30 @@ mod eval_stage1 {
             }
             assert_eq!(o[0].rect.x, 3440.);
             assert!((o[n - 1].rect.x + o[n - 1].rect.w - 4792.).abs() < 1e-9);
-            for k in 1..n {
-                let lap = o[k - 1].rect.x + o[k - 1].rect.w - o[k].rect.x;
-                assert!((lap - ov).abs() < 1e-9, "lap {lap} ov {ov}");
+            let _ = ov;
+            for (k, s) in o.iter().enumerate() {
+                // 최종 리뷰 1(사용자 결정 2026-12-15): 모든 창이 영역 안(영역보다 넓은 창은 영역 시작에 맞춤).
+                // 아주 넓은 창은 영역 안에 두느라 앞 창보다 왼쪽에서 시작할 수 있다(영역 안이 우선).
+                let r = s.rect;
+                let inside = r.x + r.w <= 4792. + 1e-9 || (r.w > 1352. && r.x == 3440.);
+                assert!(r.x >= 3440. - 1e-9 && inside, "{k}: {r:?} mins {ms:?}");
             }
         }
+    }
+    #[test] // 최종 리뷰 1: 1회차 실제 예(최소 170·776·824, 길이 1352) — 비례로 줄여 영역 안에, 첫 창도 보임
+    fn overflow_three_scaled_inside() {
+        let mp: HashMap<String, MinSize> =
+            [("a", 170.), ("b", 776.), ("c", 824.)].iter().map(|(k, w)| (k.to_string(), MinSize { w: *w, h: 0. })).collect();
+        let o = layout(&h(vec![(app("a"), 1.), (app("b"), 1.), (app("c"), 1.)]), A, 30., &|a: &str| mp[a]);
+        let xs: Vec<f64> = o.iter().map(|s| s.rect.x - 3440.).collect();
+        assert_eq!(xs[0], 0.);
+        assert!((xs[1] - 170. * 528. / 946.).abs() < 1e-9, "{xs:?}");
+        assert_eq!(xs[2], 528.);
+        // 오른쪽으로 넘치던 예(최소 800·800·10): 가운데 창 끝이 영역 안
+        let mp: HashMap<String, MinSize> =
+            [("a", 800.), ("b", 800.), ("c", 10.)].iter().map(|(k, w)| (k.to_string(), MinSize { w: *w, h: 0. })).collect();
+        let o = layout(&h(vec![(app("a"), 1.), (app("b"), 1.), (app("c"), 1.)]), A, 30., &|a: &str| mp[a]);
+        assert!(o[1].rect.x + o[1].rect.w <= 4792., "{:?}", o[1].rect);
     }
     #[test]
     fn m6() {

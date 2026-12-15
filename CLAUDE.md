@@ -17,3 +17,4 @@ Slack·Chrome·뮤즈·피클 Mac 앱 창을 MacBook 화면에 두 개씩 짝지
 | 2026-12-15 | Harness v2로 처음 구성. second-brain의 Karpathy 원칙·브레인스토밍 훅·Evaluator 3층 검증 패턴 반영 | 전체 | 사용자 요청: second-brain 코딩 룰 가져오기, 디자인 우선 |
 | 2026-12-15 | Electron 웹뷰 앱 → Rust 메뉴 막대 창 배치 앱으로 설계 변경에 맞춰 규칙·스킬·에이전트 문구 갱신, Electron·Swift 도우미 삭제 | app-safety, comm-tool-dev, design-reviewer, acceptance-3layer | 설계 승인 |
 | 2026-12-15 | 창 조작 허용 목록에 전체 화면 해제·다시 열기, 읽기 허용에 탭 전환 순간 맨 앞 앱 번들 ID 추가 | app-safety | 실험 뒤 사용자 결정, 4판(탭마다 창 트리) 설계 승인 |
+| 2026-12-15 | Pairdesk v1(4판 탭마다 창 트리) 구현 완료. 사람 확인(L3)은 1회차까지만 하고 나머지는 사용자 결정으로 생략(`_workspace/12_L3_rounds.md`) | 전체 | 계획 Task 1~7 완료 |

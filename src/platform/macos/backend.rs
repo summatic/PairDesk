@@ -31,11 +31,12 @@ fn running(bundle: &str) -> Option<Retained<NSRunningApplication>> {
         .min_by_key(|a| a.processIdentifier())
 }
 
-/// 창 찾기에서 시간 초과만 앱 전체 오류(응답 없음)로 올리고, 그 밖의 오류는 "이 경로에는 창 없음"으로 본다.
+/// 창 찾기에서 시간 초과와 권한 없음은 앱 전체 오류로 올리고(권한이 꺼졌는데 "창 없음"으로 보면 모든 앱을 다시 연다, 최종 리뷰 4),
+/// 그 밖의 오류는 "이 경로에는 창 없음"으로 본다.
 fn soft<T>(r: Result<T, AxError>) -> Result<Option<T>, BackendError> {
     match r {
         Ok(v) => Ok(Some(v)),
-        Err(AxError::NotResponding) => Err(BackendError::NotResponding),
+        Err(AxError::NotResponding | AxError::NotTrusted) => Err(BackendError::NotResponding),
         Err(_) => Ok(None),
     }
 }
@@ -157,5 +158,18 @@ impl WindowBackend for MacBackend {
         // Q9: 단축키 직후 작업 스레드에서 부르면 받아들여진다. 거절(false)돼도 창은 이미 놓였으므로 경고하지 않는다.
         let _ = a.activateWithOptions(NSApplicationActivationOptions::empty());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test] // 최종 리뷰 4: 권한이 꺼지면 "창 없음"으로 보고 모든 앱을 다시 열지 않는다
+    fn soft_raises_not_trusted() {
+        assert!(matches!(soft::<()>(Err(AxError::NotTrusted)), Err(BackendError::NotResponding)));
+        assert!(matches!(soft::<()>(Err(AxError::NotResponding)), Err(BackendError::NotResponding)));
+        assert!(matches!(soft::<()>(Err(AxError::NoValue)), Ok(None)));
+        assert!(matches!(soft(Ok(1)), Ok(Some(1))));
     }
 }

@@ -298,17 +298,17 @@ impl Applier {
             .collect()
     }
 
-    /// 칸보다 큰 실제 크기를 최소 크기로 배운다. 화면 사용 영역보다 큰 값은 최소가 아니다(창이 바뀌었거나 전체 화면) — 배우지 않는다.
+    /// 칸보다 큰 실제 크기를 최소 크기로 배운다. 화면 사용 영역 이상인 값은 최소가 아니다(창이 바뀌었거나 전체 화면에서 막 풀림) — 배우지 않는다.
     fn learn<W>(&mut self, run: &Run<W>) -> bool {
         let mut learned = false;
         for (it, p) in run.items.iter().zip(&run.placed) {
             let Some(p) = p else { continue };
             let m = self.min_sizes.entry(it.slot.app.clone()).or_default();
-            if p.actual.w > p.target.w + TOLERANCE && p.actual.w <= it.area.w && p.actual.w > m.w {
+            if p.actual.w > p.target.w + TOLERANCE && p.actual.w < it.area.w - TOLERANCE && p.actual.w > m.w {
                 m.w = p.actual.w;
                 learned = true;
             }
-            if p.actual.h > p.target.h + TOLERANCE && p.actual.h <= it.area.h && p.actual.h > m.h {
+            if p.actual.h > p.target.h + TOLERANCE && p.actual.h < it.area.h - TOLERANCE && p.actual.h > m.h {
                 m.h = p.actual.h;
                 learned = true;
             }
@@ -905,6 +905,18 @@ mod tests {
     #[test] // 리뷰 I2: 화면 영역보다 넓은 실제 크기는 최소 너비로 기억하지 않는다
     fn wider_than_area_is_not_remembered() {
         let f = Fake::new().with("muse", |s| s.min_w = Some(2000.));
+        let mut st = Applier::new();
+        run(&f, &mut st, 3);
+        f.clear();
+        f.apps.borrow_mut().get_mut("muse").unwrap().min_w = None;
+        f.apps.borrow_mut().get_mut("muse").unwrap().frame = OFF;
+        run(&f, &mut st, 3);
+        assert_eq!(f.set_frames("muse"), [r(3440., 530., 541., 849.)]);
+    }
+
+    #[test] // 최종 리뷰 5: 화면 사용 영역과 같은 너비(전체 화면에서 막 풀린 창 등)도 최소 너비로 기억하지 않는다
+    fn area_wide_is_not_remembered() {
+        let f = Fake::new().with("muse", |s| s.min_w = Some(1352.));
         let mut st = Applier::new();
         run(&f, &mut st, 3);
         f.clear();
