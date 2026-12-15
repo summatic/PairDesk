@@ -56,6 +56,7 @@ pub fn run(args: &[String]) {
         "q12" => q12(&bundle),
         "reopen" => reopen(&bundle),
         "unfull" => unfull(&bundle),
+        "listen" => listen(),
         _ => log("알 수 없는 실험"),
     }
     log("--- 끝");
@@ -299,4 +300,22 @@ fn unfull(bundle: &str) {
         let full = w.bool_attr("AXFullScreen");
         log(&format!("{}ms: full={full:?} {} AXWindows={:?}", start.elapsed().as_millis(), describe(&w), app.count("AXWindows")));
     }
+}
+
+#[link(name = "IOKit", kind = "framework")]
+unsafe extern "C" {
+    /// kIOHIDRequestTypeListenEvent = 1. 결과 0 = 허용, 1 = 거부, 2 = 아직 묻지 않음.
+    fn IOHIDCheckAccess(request: u32) -> u32;
+}
+
+/// Q11: 입력 모니터링 권한 상태를 읽기만 한다(요청하지 않는다).
+fn listen() {
+    let status = unsafe { IOHIDCheckAccess(1) };
+    let meaning = match status {
+        0 => "허용",
+        1 => "거부",
+        2 => "아직 묻지 않음",
+        _ => "알 수 없음",
+    };
+    log(&format!("입력 모니터링(IOHIDCheckAccess ListenEvent) = {status} ({meaning})"));
 }
