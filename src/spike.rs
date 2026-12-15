@@ -51,7 +51,7 @@ pub fn run(args: &[String]) {
     match name {
         "windows" => windows(&bundle),
         "activate" => activate(&bundle, args.get(2).map_or("a", String::as_str)),
-        "hotkey" => hotkey(),
+        "hotkey" => hotkey(&bundle),
         "minsize" => minsize(&bundle),
         "q12" => q12(&bundle),
         "reopen" => reopen(&bundle),
@@ -117,33 +117,94 @@ fn fmt(p: Option<i32>) -> String {
     p.map_or("-".into(), |p| p.to_string())
 }
 
-/// Q11: ⌃⌥1을 30초 동안 등록하고 눌림을 기록한다. 입력 모니터링 권한 요청 여부는 사용자가 본다.
-fn hotkey() {
-    use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, hotkey::HotKey};
+/// Q11·Q9: ⌃⌥1~4를 90초 동안 등록한다. 누를 때마다 대상 앱을 방식 하나로 앞으로 가져오고 결과를 기록한다.
+/// 1 = NSRunningApplication activate, 2 = AXFrontmost + AXMain + AXRaise,
+/// 3 = activateFromApplication(우리 앱), 4 = 우리 앱 activate → yieldActivation → 대상 activate.
+fn hotkey(bundle: &str) {
+    use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
     use std::str::FromStr;
     use tao::event_loop::{ControlFlow, EventLoopBuilder};
     use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
 
+    let bundle = bundle.to_string();
     let mut event_loop = EventLoopBuilder::new().build();
     event_loop.set_activation_policy(ActivationPolicy::Accessory);
     // 메인 스레드에서 관리자를 만들고 등록한다. 등록을 유지하려고 이벤트 루프가 끝날 때까지 붙잡아 둔다.
     let manager = GlobalHotKeyManager::new();
+    let mut ids = Vec::new();
     match &manager {
         Ok(m) => {
-            let hk = HotKey::from_str("Ctrl+Alt+Digit1").expect("형식");
-            log(&format!("등록: {:?}", m.register(hk).map_err(|e| e.to_string())));
+            for n in 1..=4 {
+                let hk = HotKey::from_str(&format!("Ctrl+Alt+Digit{n}")).expect("형식");
+                log(&format!("등록 ⌃⌥{n}: {:?}", m.register(hk).map_err(|e| e.to_string())));
+                ids.push(hk.id());
+            }
         }
         Err(e) => log(&format!("관리자 생성 실패: {e}")),
     }
     let start = Instant::now();
+    let mut done = false;
     event_loop.run(move |_event, _, flow| {
         let _keep = &manager;
+        if done {
+            *flow = ControlFlow::Exit;
+            return;
+        }
         *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(50));
         while let Ok(e) = GlobalHotKeyEvent::receiver().try_recv() {
-            log(&format!("단축키 이벤트: id={} state={:?} 앞 앱={}", e.id, e.state, fmt(frontmost_pid())));
+            if e.state != HotKeyState::Pressed {
+                continue;
+            }
+            let Some(n) = ids.iter().position(|id| *id == e.id).map(|i| i + 1) else { continue };
+            // 실제 앱 구조대로: 메인 스레드는 막지 않는다. 방식 3·4(메인 스레드 API)만 여기서 부르고,
+            // 나머지 호출과 측정은 작업 스레드에서 한다.
+            let before = frontmost_pid();
+            let apps = NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(&bundle));
+            let Some(target) = apps.iter().next() else { log("대상 실행 중 아님"); continue };
+            let pid = target.processIdentifier();
+            let main_ok = match n {
+                3 => Some(target.activateWithOptions(NSApplicationActivationOptions::empty())),
+                4 => {
+                    let mtm = MainThreadMarker::new().expect("메인 스레드");
+                    let me = NSApplication::sharedApplication(mtm);
+                    me.yieldActivationToApplication(&target);
+                    Some(target.activateFromApplication_options(&NSRunningApplication::currentApplication(), NSApplicationActivationOptions::empty()))
+                }
+                _ => None,
+            };
+            let bundle2 = bundle.clone();
+            std::thread::spawn(move || {
+                let ok = main_ok.unwrap_or_else(|| match n {
+                    1 => {
+                        let apps = NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(&bundle2));
+                        apps.iter().next().is_some_and(|a| a.activateWithOptions(NSApplicationActivationOptions::empty()))
+                    }
+                    _ => {
+                        let app = Ax::app(pid);
+                        let main = app.element("AXMainWindow").ok().flatten();
+                        let r = app.set_bool("AXFrontmost", true);
+                        let w = main.map(|w| w.set_bool("AXMain", true).and_then(|_| w.raise()));
+                        r.is_ok() && w.is_none_or(|w| w.is_ok())
+                    }
+                });
+                let t = Instant::now();
+                let mut switched = None;
+                while t.elapsed() < Duration::from_millis(1500) {
+                    if frontmost_pid() == Some(pid) {
+                        switched = Some(t.elapsed().as_millis());
+                        break;
+                    }
+                    sleep(Duration::from_millis(20));
+                }
+                let how = ["", "작업 스레드 activate", "작업 스레드 AXFrontmost", "메인 스레드 activate", "메인 스레드 yield+activateFrom"][n];
+                log(&format!("⌃⌥{n} {how}: 호출 결과={ok} 앞 앱 전={} 전부터 대상={} 바뀐 시각={}", fmt(before), before == Some(pid), switched.map_or("1.5초 안에 안 바뀜".into(), |ms| format!("{ms}ms"))));
+            });
         }
-        if start.elapsed() > Duration::from_secs(30) {
-            log("30초 경과, 종료");
+        if start.elapsed() > Duration::from_secs(90) {
+            done = true;
+            log("90초 경과, 종료");
             log("--- 끝");
             *flow = ControlFlow::Exit;
         }
