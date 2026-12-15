@@ -1,0 +1,188 @@
+== tab 1 scenario 1
+is_running slack None
+is_running pickle None
+find_window slack None
+prepare slack None
+frame slack None
+set_frame slack Some(Rect { x: 3440.0, y: 530.0, w: 703.0, h: 849.0 })
+find_window pickle None
+prepare pickle None
+frame pickle None
+set_frame pickle Some(Rect { x: 4143.0, y: 530.0, w: 649.0, h: 849.0 })
+raise pickle None
+raise slack None
+focus slack None
+warnings []
+== tab 1 scenario 2
+is_running slack None
+is_running pickle None
+find_window slack None
+prepare slack None
+frame slack None
+find_window pickle None
+prepare pickle None
+frame pickle None
+raise pickle None
+raise slack None
+focus slack None
+warnings []
+== tab 1 scenario 3
+is_running slack None
+is_running pickle None
+launch pickle None
+find_window slack None
+prepare slack None
+frame slack None
+set_frame slack Some(Rect { x: 3440.0, y: 530.0, w: 703.0, h: 849.0 })
+find_window pickle None
+find_window pickle None
+find_window pickle None
+find_window pickle None
+prepare pickle None
+frame pickle None
+set_frame pickle Some(Rect { x: 4143.0, y: 530.0, w: 649.0, h: 849.0 })
+raise pickle None
+raise slack None
+focus slack None
+warnings []
+== tab 1 scenario 4
+is_running slack None
+is_running pickle None
+find_window slack None
+prepare slack None
+frame slack None
+set_frame slack Some(Rect { x: 3440.0, y: 530.0, w: 703.0, h: 849.0 })
+find_window pickle None
+prepare pickle None
+frame pickle None
+set_frame pickle Some(Rect { x: 4143.0, y: 530.0, w: 649.0, h: 849.0 })
+raise pickle None
+raise slack None
+focus slack None
+warnings []
+== tab 2 scenario 1
+is_running muse None
+is_running pickle None
+find_window muse None
+prepare muse None
+frame muse None
+set_frame muse Some(Rect { x: 3440.0, y: 530.0, w: 676.0, h: 849.0 })
+find_window pickle None
+prepare pickle None
+frame pickle None
+set_frame pickle Some(Rect { x: 4116.0, y: 530.0, w: 676.0, h: 849.0 })
+raise pickle None
+raise muse None
+focus muse None
+warnings []
+== tab 2 scenario 2
+is_running muse None
+is_running pickle None
+find_window muse None
+prepare muse None
+frame muse None
+find_window pickle None
+prepare pickle None
+frame pickle None
+raise pickle None
+raise muse None
+focus muse None
+warnings []
+== tab 2 scenario 3
+is_running muse None
+is_running pickle None
+launch pickle None
+find_window muse None
+prepare muse None
+frame muse None
+set_frame muse Some(Rect { x: 3440.0, y: 530.0, w: 676.0, h: 849.0 })
+find_window pickle None
+find_window pickle None
+find_window pickle None
+find_window pickle None
+prepare pickle None
+frame pickle None
+set_frame pickle Some(Rect { x: 4116.0, y: 530.0, w: 676.0, h: 849.0 })
+raise pickle None
+raise muse None
+focus muse None
+warnings []
+== tab 2 scenario 4
+is_running muse None
+is_running pickle None
+find_window muse None
+prepare muse None
+frame muse None
+set_frame muse Some(Rect { x: 3440.0, y: 530.0, w: 676.0, h: 849.0 })
+find_window pickle None
+prepare pickle None
+frame pickle None
+set_frame pickle Some(Rect { x: 4116.0, y: 530.0, w: 676.0, h: 849.0 })
+set_frame pickle Some(Rect { x: 4140.0, y: 530.0, w: 652.0, h: 849.0 })
+raise pickle None
+raise muse None
+focus muse None
+warnings [Overflow("muse")]
+== tab 3 scenario 1
+is_running muse None
+is_running chrome None
+find_window muse None
+prepare muse None
+frame muse None
+set_frame muse Some(Rect { x: 3440.0, y: 530.0, w: 541.0, h: 849.0 })
+find_window chrome None
+prepare chrome None
+frame chrome None
+set_frame chrome Some(Rect { x: 3981.0, y: 530.0, w: 811.0, h: 849.0 })
+raise chrome None
+raise muse None
+focus muse None
+warnings []
+== tab 3 scenario 2
+is_running muse None
+is_running chrome None
+find_window muse None
+prepare muse None
+frame muse None
+find_window chrome None
+prepare chrome None
+frame chrome None
+raise chrome None
+raise muse None
+focus muse None
+warnings []
+== tab 3 scenario 3
+is_running muse None
+is_running chrome None
+launch chrome None
+find_window muse None
+prepare muse None
+frame muse None
+set_frame muse Some(Rect { x: 3440.0, y: 530.0, w: 541.0, h: 849.0 })
+find_window chrome None
+find_window chrome None
+find_window chrome None
+find_window chrome None
+prepare chrome None
+frame chrome None
+set_frame chrome Some(Rect { x: 3981.0, y: 530.0, w: 811.0, h: 849.0 })
+raise chrome None
+raise muse None
+focus muse None
+warnings []
+== tab 3 scenario 4
+is_running muse None
+is_running chrome None
+find_window muse None
+prepare muse None
+frame muse None
+set_frame muse Some(Rect { x: 3440.0, y: 530.0, w: 541.0, h: 849.0 })
+find_window chrome None
+prepare chrome None
+frame chrome None
+set_frame chrome Some(Rect { x: 3981.0, y: 530.0, w: 811.0, h: 849.0 })
+set_frame chrome Some(Rect { x: 4140.0, y: 530.0, w: 652.0, h: 849.0 })
+raise chrome None
+raise muse None
+focus muse None
+warnings [Overflow("muse")]
