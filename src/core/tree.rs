@@ -104,6 +104,18 @@ fn collect_accordions(n: &Node, path: &mut Path, out: &mut Vec<(Path, [String; 2
     }
 }
 
+/// 이번 전환의 포커스 앱. 탭의 포커스 앱이 놓이는 트리에 있으면 그 앱, 그 트리를 건너뛰었으면
+/// 놓이는 첫 앱(트리 순서), 놓이는 앱이 없으면 없음.
+pub fn focus_or_first(roots: &[&Node], focus: &str) -> Option<String> {
+    let mut placed = roots.iter().flat_map(|r| apps(r));
+    let first = placed.next()?;
+    if first == focus || placed.any(|a| a == focus) {
+        Some(focus.to_string())
+    } else {
+        Some(first)
+    }
+}
+
 /// 앞으로 가져오기 순서(4.5): ① accordion의 뒤 앱 ② 포커스가 아닌 나머지(트리 순서) ③ 포커스.
 /// `roots`는 화면별 트리(내장 → 외장), `fronts(화면 번호, 경로)`는 그 accordion의 앞 앱 번호(0|1).
 pub fn raise_order(
@@ -739,6 +751,13 @@ mod tests {
             apps(&node.map_apps(&|a| format!("id.{a}"))),
             vec!["id.chrome", "id.pickle", "id.muse", "id.slack"]
         );
+    }
+    #[test] // Task 2 리뷰: 포커스 앱의 트리를 건너뛰면 놓인 첫 앱이 포커스
+    fn focus_falls_back_to_first_placed_app() {
+        let b = h(vec![(app("muse"), 1.), (app("chrome"), 1.)]);
+        assert_eq!(focus_or_first(&[&b], "chrome").as_deref(), Some("chrome"));
+        assert_eq!(focus_or_first(&[&b], "pickle").as_deref(), Some("muse"));
+        assert_eq!(focus_or_first(&[], "pickle"), None);
     }
 }
 

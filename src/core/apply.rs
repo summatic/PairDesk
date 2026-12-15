@@ -1591,8 +1591,9 @@ mod tests {
     fn screen_job(tab: &crate::core::config::Tab, screens: &[ScreenInfo]) -> Job {
         let (jobs, skipped) = screens_for_tab(tab, screens, &|a| a.to_string());
         let roots: Vec<&Node> = jobs.iter().map(|j| &j.root).collect();
-        let raise_order = tree::raise_order(&roots, &|_, _| 0, &tab.focus);
-        Job { tab_index: 3, screens: jobs, padding: 30., raise_order, focus: tab.focus.clone(), skipped_external: skipped.then(|| tab.name.clone()) }
+        let focus = tree::focus_or_first(&roots, &tab.focus).unwrap_or_default();
+        let raise_order = tree::raise_order(&roots, &|_, _| 0, &focus);
+        Job { tab_index: 3, screens: jobs, padding: 30., raise_order, focus, skipped_external: skipped.then(|| tab.name.clone()) }
     }
     fn a1_tab() -> crate::core::config::Tab {
         tab_of("focus = \"muse\"\nbuiltin = { layout = \"h_tiles\", children = [{ app = \"muse\", size = 0.4 }, { app = \"chrome\", size = 0.6 }] }\nexternal = { layout = \"h_tiles\", children = [{ app = \"pickle\" }] }")
@@ -1676,5 +1677,14 @@ mod tests {
         m.submit(2);
         let o = Applier::new().apply(&f, f.clock.as_ref(), &cancel, &j);
         assert!(o.cancelled && o.warnings.is_empty());
+    }
+
+    #[test] // Task 2 리뷰 Important 1
+    fn focus_in_skipped_tree_moves_to_first_placed_app() {
+        let f = Fake::new();
+        let tab = tab_of("focus = \"pickle\"\nbuiltin = { layout = \"h_tiles\", children = [{ app = \"muse\", size = 0.4 }, { app = \"chrome\", size = 0.6 }] }\nexternal = { layout = \"h_tiles\", children = [{ app = \"pickle\" }] }");
+        Applier::new().apply(&f, f.clock.as_ref(), &CancelToken::never(), &screen_job(&tab, &[mbp_screen_alone()]));
+        let tail: Vec<(&str, String)> = f.calls().iter().rev().take(3).rev().map(|c| (c.m, c.app.clone())).collect();
+        assert_eq!(tail, [("raise", "chrome".into()), ("raise", "muse".into()), ("focus", "muse".into())]);
     }
 }
